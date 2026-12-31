@@ -171,9 +171,9 @@ class Rights(Guard):
         mira = self.enter("mira")
         self.assertEqual(len(mira.rows("SELECT * FROM generate_series(1, 100) AS n")), 100)
         self.fails("54000", mira, "SELECT * FROM generate_series(1, 101) AS n")
-        start = time.monotonic()
+        start = time.perf_counter()
         self.fails("57014", mira, "SELECT count(*) FROM generate_series(1, 3000) AS a, generate_series(1, 30000) AS b")
-        self.assertLess(time.monotonic() - start, 3)
+        self.assertLess(time.perf_counter() - start, 3)
         for sql in ("SET max_rows = 101", "SET max_rows = 0", "SET statement_timeout = 0", "SET statement_timeout = 301"):
             self.fails("42501", mira, sql)
         mira.ask("SET max_rows = 5")
@@ -184,9 +184,9 @@ class Rights(Guard):
     def test_waiting_has_a_limit_too(self):
         self.db.ask("GRANT ALL ON a TO mira; BEGIN; UPDATE a SET x = 7 WHERE id = 1")
         self.mira.ask("SET statement_timeout = 300")
-        start = time.monotonic()
+        start = time.perf_counter()
         self.fails("57014", self.mira, "UPDATE a SET x = 8 WHERE id = 1")
-        self.assertTrue(0.25 < time.monotonic() - start < 3)
+        self.assertTrue(0.25 < time.perf_counter() - start < 3)
         self.db.ask("COMMIT")
         self.mira.ask("UPDATE a SET x = 9 WHERE id = 1")
 

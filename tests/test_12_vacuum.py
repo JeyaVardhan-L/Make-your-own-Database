@@ -207,7 +207,7 @@ class Killed(Lesson):
     options = ("--pages", 64, "--nap", 3600)
 
     def test_killed_during_a_vacuum(self):
-        rng = random.Random(4)
+        rng, wrong = random.Random(4), []
         db = self.client(timeout=60)
         db.ask("CREATE TABLE t (id integer PRIMARY KEY, x integer); CREATE INDEX ON t (x); INSERT INTO t SELECT n, 0 FROM generate_series(1, 4000) AS n")
         for number in range(1, 5):
@@ -216,13 +216,16 @@ class Killed(Lesson):
             def vacuum():
                 try:
                     db.ask("VACUUM; VACUUM; VACUUM")
-                except (OSError, ServerError):
+                except ServerError as problem:
+                    wrong.append(f"{problem.code} {problem}")
+                except OSError:
                     pass
             thread = threading.Thread(target=vacuum)
             thread.start()
             time.sleep(rng.uniform(0.0, 0.25))
             self.server.kill()
             thread.join()
+            self.assertEqual(wrong, [], "the server gave errors before it was killed")
             self.server = self.start(*self.options)
             db = self.client(timeout=60)
             self.assertEqual(db.rows("SELECT count(*), min(x), max(x) FROM t"), [["4000", str(number), str(number)]])

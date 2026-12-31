@@ -183,7 +183,7 @@ class Graph(Lesson):
     def test_after_a_crash(self):
         """The graph and the table agree, wherever the server was stopped."""
         self.fill(300)
-        done, more = [], {n: self.near(self.groups[n % 25], 0.35) for n in range(301, 1500)}
+        done, asked, wrong, more = [], set(), [], {n: self.near(self.groups[n % 25], 0.35) for n in range(301, 1500)}
 
         def work():
             db = self.client(self.server, timeout=60)
@@ -191,18 +191,23 @@ class Graph(Lesson):
                 for n, p in more.items():
                     db.ask(f"INSERT INTO v VALUES ({n}, 1, 1, '{literal(p)}')")
                     if n % 20 == 0:
+                        asked.add(n - 300)
                         db.ask(f"DELETE FROM v WHERE id = {n - 300}; VACUUM v")
                     done.append(n)
-            except (OSError, ServerError):
+            except ServerError as problem:
+                wrong.append(f"{problem.code} {problem}")
+            except OSError:
                 pass
         thread = threading.Thread(target=work)
         thread.start()
         time.sleep(self.rng.uniform(0.6, 1.2))
         self.server.kill()
         thread.join()
+        self.assertEqual(wrong, [], "the server gave errors before it was killed")
         self.db = self.client(self.start(*self.options), timeout=60)
         there = {int(n) for n, in self.db.rows("SELECT id FROM v")}
-        self.assertLessEqual(set(done), there | {n - 300 for n in done if n % 20 == 0})
+        self.assertLessEqual(set(done), there | asked, "a confirmed row is missing")
+        self.assertFalse(there & {n - 300 for n in done if n % 20 == 0}, "a deleted row is back")
         self.assertGreater(len(done), 20)
         everything = {**self.points, **more}
         self.points = {n: everything[n] for n in there}

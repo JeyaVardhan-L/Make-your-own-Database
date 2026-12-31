@@ -349,7 +349,7 @@ SELECT by primary key                0.74 ms     1.42 ms
         <span class="tk-k">if</span> kind != <span class="tk-s">"select"</span>:
             self.transaction.changes = <span class="tk-k">True</span>
         limit = self.settings[<span class="tk-s">"statement_timeout"</span>]
-        self.transaction.deadline = limit <span class="tk-k">and</span> time.monotonic() + limit / 1000
+        self.transaction.deadline = limit <span class="tk-k">and</span> time.perf_counter() + limit / 1000
         <span class="tk-k">return</span> run(statement)
 </code></pre></div>
 <h2 id="step-5-measure-again"><span class="step">Step 5</span>Measure again</h2>

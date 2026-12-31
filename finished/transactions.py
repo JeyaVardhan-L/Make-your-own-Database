@@ -92,7 +92,7 @@ class Transactions:
         try:
             while number in self.running:
                 me.check_time()
-                self.ended.wait(max(me.deadline - time.monotonic(), 0) + 0.001
+                self.ended.wait(max(me.deadline - time.perf_counter(), 0) + 0.001
                                 if me.deadline else None)
         finally:
             me.waits_for = None
@@ -184,6 +184,6 @@ class Transaction:
         return self.number
 
     def check_time(self):
-        if self.deadline and time.monotonic() > self.deadline:
+        if self.deadline and time.perf_counter() > self.deadline:
             raise DatabaseError("57014", "canceling statement due to "
                                 "statement timeout")

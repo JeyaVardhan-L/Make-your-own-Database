@@ -99,9 +99,9 @@ class Together(Parts):
             thread = threading.Thread(target=self.run_sql, args=(writer, "UPDATE t SET x = 1 WHERE id = 1"))
             thread.start()
             time.sleep(0.15)
-            start = time.monotonic()
+            start = time.perf_counter()
             self.assertEqual(self.run_sql(reader, "SELECT x FROM t WHERE id = 1"), [(0,)])
-            self.assertLess(time.monotonic() - start, 0.15, "a reader waited for the disk")
+            self.assertLess(time.perf_counter() - start, 0.15, "a reader waited for the disk")
             thread.join()
         self.assertEqual(self.run_sql(reader, "SELECT x FROM t WHERE id = 1"), [(1,)])
 
@@ -212,7 +212,7 @@ class TheWholeWay(Lesson):
                   "(name, about) <@> 'a quiet evening with a saxophone') LIMIT 5")
         before = db.rows(search)
         self.assertEqual(before[0], ["Ida Solheim Quartet"])
-        confirmed = set()
+        confirmed, wrong = set(), []
 
         def sell(me):
             client = Client(self.server.port, timeout=10)
@@ -220,7 +220,9 @@ class TheWholeWay(Lesson):
                 for n in range(100000):
                     client.ask(f"INSERT INTO orders VALUES ({n * 5 + me}, 1, 'Ana')")
                     confirmed.add(n * 5 + me)
-            except (OSError, ServerError):
+            except ServerError as problem:
+                wrong.append(f"{problem.code} {problem}")
+            except OSError:
                 client.close()
         sellers = [threading.Thread(target=sell, args=(me,)) for me in range(5)]
         for thread in sellers:
@@ -229,6 +231,7 @@ class TheWholeWay(Lesson):
         self.server.kill()             # somebody pulls the plug
         for thread in sellers:
             thread.join()
+        self.assertEqual(wrong, [], "the server gave errors before it was killed")
         db = self.client(self.start(), timeout=60)
         there = {int(n) for n, in db.rows("SELECT id FROM orders")}
         self.assertTrue(confirmed)

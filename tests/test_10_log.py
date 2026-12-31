@@ -71,7 +71,7 @@ class Kill(Lesson):
         self.assertLess(size, 4_000_000)
 
     def test_killed_while_three_clients_buy(self):
-        rng, confirmed = random.Random(10), set()
+        rng, confirmed, wrong = random.Random(10), set(), []
         db = self.client()
         db.ask("CREATE TABLE concerts (id integer PRIMARY KEY, free integer); INSERT INTO concerts VALUES (0, 9000), (1, 9000), (2, 9000);"
                "CREATE TABLE orders (id integer PRIMARY KEY, concert_id integer)")
@@ -83,7 +83,9 @@ class Kill(Lesson):
                     client.ask(f"BEGIN; UPDATE concerts SET free = free - 1 WHERE id = {who}; INSERT INTO orders VALUES ({order}, {who}); COMMIT")
                     confirmed.add(order)
                     order += 3
-            except (OSError, ServerError):
+            except ServerError as problem:
+                wrong.append(f"{problem.code} {problem}")
+            except OSError:
                 client.close()
 
         for number in range(1, 4):
@@ -94,6 +96,7 @@ class Kill(Lesson):
             self.server.kill()
             for thread in threads:
                 thread.join()
+            self.assertEqual(wrong, [], "the server gave errors before it was killed")
             db = self.restart()
             there = {int(n) for n, in db.rows("SELECT id FROM orders")}
             self.assertLessEqual(confirmed, there, "a confirmed order is missing")

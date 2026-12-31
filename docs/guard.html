@@ -382,7 +382,7 @@ RIGHTS = (<span class="tk-s">"select"</span>, <span class="tk-s">"insert"</span>
         self.transaction.look()
         self.transaction.allows = self.allows
         limit = self.settings[<span class="tk-s">"statement_timeout"</span>]
-        self.transaction.deadline = limit <span class="tk-k">and</span> time.monotonic() + limit / 1000
+        self.transaction.deadline = limit <span class="tk-k">and</span> time.perf_counter() + limit / 1000
         <span class="tk-k">return</span> run(statement)
 
     <span class="tk-k">def</span> login(self, name, known):
@@ -843,7 +843,7 @@ RIGHTS = (<span class="tk-s">"select"</span>, <span class="tk-s">"insert"</span>
 <div class="excerpt"><header><span><b>transactions.py</b> <span class="do">Add to the class Transaction</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="transactions.py: Add to the class Transaction"><span class="ctx">class Transaction:
     ...
 </span><code data-code>    <span class="tk-k">def</span> check_time(self):
-        <span class="tk-k">if</span> self.deadline <span class="tk-k">and</span> time.monotonic() &gt; self.deadline:
+        <span class="tk-k">if</span> self.deadline <span class="tk-k">and</span> time.perf_counter() &gt; self.deadline:
             <span class="tk-k">raise</span> DatabaseError(<span class="tk-s">"57014"</span>, <span class="tk-s">"canceling statement due to "</span>
                                 <span class="tk-s">"statement timeout"</span>)
 </code></pre></div>
@@ -862,7 +862,7 @@ RIGHTS = (<span class="tk-s">"select"</span>, <span class="tk-s">"insert"</span>
         <span class="tk-k">try</span>:
             <span class="tk-k">while</span> number <span class="tk-k">in</span> self.running:
                 me.check_time()
-                self.ended.wait(max(me.deadline - time.monotonic(), 0) + 0.001
+                self.ended.wait(max(me.deadline - time.perf_counter(), 0) + 0.001
                                 <span class="tk-k">if</span> me.deadline <span class="tk-k">else</span> <span class="tk-k">None</span>)
         <span class="tk-k">finally</span>:
             me.waits_for = <span class="tk-k">None</span>

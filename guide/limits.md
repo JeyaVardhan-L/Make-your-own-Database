@@ -29,6 +29,7 @@ The last one matters if you want to connect a program. Most PostgreSQL drivers u
 
 - A row has to fit into one page of 8 KB.
 - Sorting and grouping happen in memory. A result has to fit in there, too.
+- Text is sorted by character codes, so `Zoë` comes before `ana`. PostgreSQL calls this the `C` collation, and the comparison with it uses the same setting.
 - Files never get smaller. The room of deleted rows is used again, but not given back.
 - While an index is being built, everybody waits.
 - The search by words compares whole words. It does not know that "songs" and "song" belong together.

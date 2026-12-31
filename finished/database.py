@@ -115,7 +115,7 @@ class Database:
         if kind != "select":
             self.transaction.changes = True
         limit = self.settings["statement_timeout"]
-        self.transaction.deadline = limit and time.monotonic() + limit / 1000
+        self.transaction.deadline = limit and time.perf_counter() + limit / 1000
         return run(statement)
 
     def login(self, name, known):

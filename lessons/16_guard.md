@@ -403,7 +403,7 @@ The database asks this question in one place, before it runs any statement. One 
         self.transaction.look()
         self.transaction.allows = self.allows
         limit = self.settings["statement_timeout"]
-        self.transaction.deadline = limit and time.monotonic() + limit / 1000
+        self.transaction.deadline = limit and time.perf_counter() + limit / 1000
         return run(statement)
 
     def login(self, name, known):
@@ -945,7 +945,7 @@ def watch(node):
 
 ```python inside transactions.py Transaction
     def check_time(self):
-        if self.deadline and time.monotonic() > self.deadline:
+        if self.deadline and time.perf_counter() > self.deadline:
             raise DatabaseError("57014", "canceling statement due to "
                                 "statement timeout")
 ```
@@ -969,7 +969,7 @@ A statement can also wait for somebody else, as in chapter 11. It must not overs
         try:
             while number in self.running:
                 me.check_time()
-                self.ended.wait(max(me.deadline - time.monotonic(), 0) + 0.001
+                self.ended.wait(max(me.deadline - time.perf_counter(), 0) + 0.001
                                 if me.deadline else None)
         finally:
             me.waits_for = None

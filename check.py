@@ -31,7 +31,7 @@ def main():
     environment = os.environ | {"DATABASE_SERVER": options.server}
 
     def run(path):
-        command = [sys.executable, "-m", "unittest", f"tests.{path.stem}"]
+        command = [sys.executable, "-W", "ignore::ResourceWarning", "-m", "unittest", f"tests.{path.stem}"]
         if not options.all_failures:
             command.append("--failfast")
         return subprocess.run(command, cwd=ROOT, env=environment, text=True,
