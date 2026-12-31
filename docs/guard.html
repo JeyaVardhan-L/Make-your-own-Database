@@ -1,0 +1,1007 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>16. Only what this user may see · Build a database</title>
+<meta name="description" content="Give every client a name, a password and rights, and hide the rows that are none of their business.">
+<link rel="canonical" href="https://jeyavardhan-l.github.io/Make-your-own-Database/guard.html">
+<meta property="og:title" content="16. Only what this user may see · Build a database">
+<meta property="og:description" content="Give every client a name, a password and rights, and hide the rows that are none of their business.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://jeyavardhan-l.github.io/Make-your-own-Database/guard.html">
+<link rel="icon" href="assets/icon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&amp;family=Source+Serif+4:ital,opsz,wght@0,8..60,400;0,8..60,500;0,8..60,600;1,8..60,400&amp;display=swap">
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to the text</a>
+<header class="topbar">
+<a class="brand" href="index.html">Build a database <span>/ field guide</span></a>
+<nav class="nav" aria-label="Main"><a href="index.html">Guide</a><a href="start.html">Start</a><a href="https://github.com/JeyaVardhan-L/Make-your-own-Database">GitHub</a></nav>
+</header>
+<main class="page" id="main">
+<div class="backbar"><a class="backlink" href="index.html#contents">&larr; Contents</a></div>
+<div class="divider">16 &middot; Only what this user may see</div>
+<article>
+<header class="chapter-head"><span class="num">CHAPTER 16</span><h1>Only what this user may see</h1><p class="lede">Give every client a name, a password and rights, and hide the rows that are none of their business.</p></header>
+<div class="prose">
+<details class="jump"><summary>On this page</summary><ol><li><a href="#step-1-a-password-that-is-never-sent">Step 1: a password that is never sent</a></li><li><a href="#step-2-rights-for-tables">Step 2: rights for tables</a></li><li><a href="#step-3-rules-for-rows">Step 3: rules for rows</a></li><li><a href="#step-4-the-rule-comes-first">Step 4: the rule comes first</a></li><li><a href="#step-5-search-among-the-permitted-rows">Step 5: search among the permitted rows</a></li><li><a href="#step-6-how-much-and-how-long">Step 6: how much, and how long</a></li><li><a href="#see-it-work">See it work</a></li><li><a href="#common-traps">Common traps</a></li><li><a href="#how-postgresql-does-it">How PostgreSQL does it</a></li><li><a href="#say-it-out-loud">Say it out loud</a></li><li><a href="#test-yourself">Test yourself</a></li></ol></details>
+<p>Nightowl has a new assistant. It is a program with a language model that answers customers’ questions, and it may search in the database. On its second day, a customer named Mira asks: “What have people with health problems wished for?” The assistant searches the bookings by meaning, and politely reads out what other customers have written about their illnesses.</p>
+<p>Nobody has broken in. The assistant did what it was asked to do. The mistake is that it <em>could</em> do it.</p>
+<p>You could write into its instructions: “Never show other people’s bookings.” But a language model follows instructions most of the time, and a stranger can talk it into something else. The only safe place for this rule is the database. What the database does not hand out, nobody can give away.</p>
+<p>Before each answer, there are four questions:</p>
+<ol><li>Who are you, and can you prove it?</li><li>May you use this table?</li><li>Which of its rows may you see?</li><li>How much may you take?</li></ol>
+<figure class="fig" id="gates"><span class="fig-label">FIG_032</span><div class="fig-body" data-fig="gates"><noscript>This figure needs JavaScript.</noscript></div><figcaption><b>Four questions</b> Send different requests and see where each one is stopped.</figcaption></figure>
+<h2 id="step-1-a-password-that-is-never-sent"><span class="step">Step 1</span>A password that is never sent</h2>
+<p>The simplest way to check a password would be: the client sends it, and the server compares. Then everybody who listens on the line knows it. And if somebody steals the server’s file, they have all passwords.</p>
+<p>PostgreSQL uses a method called <em>SCRAM</em>, and <code>psql</code> already knows it. The idea is that both sides prove that they know the password, without saying it.</p>
+<ul><li>The server never stores the password. It stores two values that were calculated from it. The way back is not possible, and each guess takes 4096 rounds of work.</li><li>For each login, both sides invent a random text. The client mixes these texts with the password and sends the result. Next time the texts are different, so it is no use to record the answer and play it again.</li><li>At the end the server proves something, too. A wrong server that only pretends to be yours cannot do this.</li></ul>
+<p>All the parts are in Python’s standard library. <code>hmac</code> mixes a key into a message, and <code>hashlib</code> calculates the values that have no way back.</p>
+<div class="excerpt"><header><span><b>users.py</b> <span class="do">New file</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="users.py: New file"><code data-code><span class="tk-s">"""Users: who they are, and what they may do."""</span>
+<span class="tk-k">import</span> base64
+<span class="tk-k">import</span> hashlib
+<span class="tk-k">import</span> hmac
+<span class="tk-k">import</span> secrets
+
+<span class="tk-k">from</span> errors <span class="tk-k">import</span> DatabaseError
+
+ROUNDS = 4096                      <span class="tk-c"># how much work one guess is</span>
+NOBODY = secrets.token_bytes(32)   <span class="tk-c"># new at every start</span>
+
+
+<span class="tk-k">def</span> mix(key, message):
+    <span class="tk-k">return</span> hmac.digest(key, message, <span class="tk-s">"sha256"</span>)
+
+
+<span class="tk-k">def</span> make_secret(password):
+    <span class="tk-s">"""What the server writes down in place of the password."""</span>
+    salt = secrets.token_bytes(16)
+    salted = hashlib.pbkdf2_hmac(<span class="tk-s">"sha256"</span>, password.encode(), salt, ROUNDS)
+    client = hashlib.sha256(mix(salted, <span class="tk-s">b"Client Key"</span>)).digest()
+    <span class="tk-k">return</span> {<span class="tk-s">"salt"</span>: salt.hex(), <span class="tk-s">"client"</span>: client.hex(),
+            <span class="tk-s">"server"</span>: mix(salted, <span class="tk-s">b"Server Key"</span>).hex()}
+
+
+<span class="tk-k">def</span> false_secret(name):
+    <span class="tk-s">"""For a name that does not exist. It fits no password."""</span>
+    mixed = mix(NOBODY, name.encode()).hex()
+    <span class="tk-k">return</span> {<span class="tk-s">"salt"</span>: mixed[:32], <span class="tk-s">"client"</span>: mixed, <span class="tk-s">"server"</span>: mixed}
+
+
+<span class="tk-k">class</span> Login:
+    <span class="tk-s">"""The server's side of SCRAM-SHA-256."""</span>
+
+    <span class="tk-k">def</span> __init__(self, name, secret):
+        self.name = name
+        self.known = secret <span class="tk-k">is</span> <span class="tk-k">not</span> <span class="tk-k">None</span>
+        self.secret = secret <span class="tk-k">or</span> false_secret(name)
+
+    <span class="tk-k">def</span> first(self, message):
+        <span class="tk-s">"""The client has sent its random text. Send ours."""</span>
+        self.header, _, self.asked = message.partition(<span class="tk-s">",,"</span>)
+        nonce = self.fields(self.asked)[<span class="tk-s">"r"</span>] + secrets.token_urlsafe(18)
+        salt = base64.b64encode(bytes.fromhex(self.secret[<span class="tk-s">"salt"</span>])).decode()
+        self.nonce = nonce
+        self.answer = <span class="tk-s">f"</span><span class="tk-s">r=</span>{nonce}<span class="tk-s">,s=</span>{salt}<span class="tk-s">,i=</span>{ROUNDS}<span class="tk-s">"</span>
+        <span class="tk-k">return</span> self.answer
+
+    <span class="tk-k">def</span> final(self, message):
+        <span class="tk-s">"""The client has sent its proof. Check it, and send ours."""</span>
+        start, _, proof = message.rpartition(<span class="tk-s">",p="</span>)
+        fields = self.fields(start)
+        everything = <span class="tk-s">f"</span>{self.asked}<span class="tk-s">,</span>{self.answer}<span class="tk-s">,</span>{start}<span class="tk-s">"</span>.encode()
+        stored = bytes.fromhex(self.secret[<span class="tk-s">"client"</span>])
+        mask = mix(stored, everything)
+        proof = base64.b64decode(proof)
+        key = bytes(a ^ b <span class="tk-k">for</span> a, b <span class="tk-k">in</span> zip(proof, mask))
+        header = base64.b64encode(<span class="tk-s">f"</span>{self.header}<span class="tk-s">,,</span><span class="tk-s">"</span>.encode()).decode()
+        fine = hmac.compare_digest(hashlib.sha256(key).digest(), stored)
+        <span class="tk-k">if</span> <span class="tk-k">not</span> (fine <span class="tk-k">and</span> self.known <span class="tk-k">and</span> len(proof) == 32
+                <span class="tk-k">and</span> fields[<span class="tk-s">"r"</span>] == self.nonce <span class="tk-k">and</span> fields[<span class="tk-s">"c"</span>] == header):
+            <span class="tk-k">raise</span> DatabaseError(<span class="tk-s">"28P01"</span>, <span class="tk-s">"password authentication failed for "</span>
+                                <span class="tk-s">f'</span><span class="tk-s">user "</span>{self.name}<span class="tk-s">"</span><span class="tk-s">'</span>)
+        server = mix(bytes.fromhex(self.secret[<span class="tk-s">"server"</span>]), everything)
+        <span class="tk-k">return</span> <span class="tk-s">"v="</span> + base64.b64encode(server).decode()
+
+    <span class="tk-k">def</span> fields(self, message):
+        <span class="tk-s">"""'a=1,b=2' as a dictionary."""</span>
+        <span class="tk-k">try</span>:
+            <span class="tk-k">return</span> dict(part.split(<span class="tk-s">"="</span>, 1) <span class="tk-k">for</span> part <span class="tk-k">in</span> message.split(<span class="tk-s">","</span>))
+        <span class="tk-k">except</span> ValueError:
+            <span class="tk-k">raise</span> DatabaseError(<span class="tk-s">"08P01"</span>, <span class="tk-s">"malformed SCRAM message"</span>) <span class="tk-k">from</span> <span class="tk-k">None</span>
+</code></pre></div>
+<p>If somebody tries a name that does not exist, the server plays the whole game with a false secret and fails at the end. Otherwise a stranger could find out which names exist. The salt has to be believable, too. A real user has the same salt at every login, so <code>false_secret</code> also gives the same one for the same name.</p>
+<p>The messages for this have the letter <code>R</code> from the server and <code>p</code> from the client. The server says 10 to begin, 11 to continue, 12 at the end, and then 0 for “welcome”, which you know from chapter 1.</p>
+<div class="excerpt"><header><span><b>wire.py</b> <span class="do">Add to the end</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="wire.py: Add to the end"><code data-code><span class="tk-k">def</span> login_step(number, text=<span class="tk-s">""</span>):
+    <span class="tk-s">"""10: use SCRAM. 11: my random text. 12: my proof."""</span>
+    <span class="tk-k">return</span> message(<span class="tk-s">b"R"</span>, struct.pack(<span class="tk-s">"!i"</span>, number) + text.encode())
+
+
+<span class="tk-k">def</span> read_password(stream):
+    <span class="tk-s">"""The client's part of a login."""</span>
+    kind, body = read_message(stream)
+    <span class="tk-k">if</span> kind != <span class="tk-s">b"p"</span>:
+        <span class="tk-k">raise</span> DatabaseError(<span class="tk-s">"08P01"</span>, <span class="tk-s">"expected a password message"</span>)
+    <span class="tk-k">return</span> body
+</code></pre></div>
+<div class="excerpt"><header><span><b>server.py</b> <span class="do">Add to the class Connection</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="server.py: Add to the class Connection"><span class="ctx">class Connection:
+    ...
+</span><code data-code>    <span class="tk-k">def</span> check_password(self, name):
+        user = self.database.catalog.users.get(name)
+        login = Login(name, user)
+        self.send(wire.login_step(10, <span class="tk-s">"SCRAM-SHA-256\0\0"</span>))
+        self.flush()
+        method, _, rest = wire.read_password(self.stream).partition(<span class="tk-s">b"\0"</span>)
+        <span class="tk-k">if</span> method != <span class="tk-s">b"SCRAM-SHA-256"</span>:
+            <span class="tk-k">raise</span> DatabaseError(<span class="tk-s">"08P01"</span>, <span class="tk-s">"this server only knows "</span>
+                                <span class="tk-s">"SCRAM-SHA-256"</span>)
+        <span class="tk-k">try</span>:                       <span class="tk-c"># skip 4 bytes with the length</span>
+            self.send(wire.login_step(11, login.first(rest[4:].decode())))
+            self.flush()
+            answer = wire.read_password(self.stream).decode()
+            self.send(wire.login_step(12, login.final(answer)))
+        <span class="tk-k">except</span> (ValueError, KeyError):
+            <span class="tk-k">raise</span> DatabaseError(<span class="tk-s">"08P01"</span>, <span class="tk-s">"malformed SCRAM message"</span>) <span class="tk-k">from</span> <span class="tk-k">None</span>
+</code></pre></div>
+<div class="excerpt"><header><span><b>server.py</b> <span class="do">Replace Connection.greet</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="server.py: Replace Connection.greet"><code data-code>    <span class="tk-k">def</span> greet(self):
+        <span class="tk-s">"""Agree on how to talk. False if the client wants no answers."""</span>
+        version, options = wire.read_startup(self.stream)
+        <span class="tk-k">while</span> version <span class="tk-k">in</span> (wire.SSL_REQUEST, wire.GSS_REQUEST):
+            self.sock.sendall(<span class="tk-s">b"N"</span>)    <span class="tk-c"># no encryption here</span>
+            version, options = wire.read_startup(self.stream)
+        <span class="tk-k">if</span> version == wire.CANCEL_REQUEST:
+            <span class="tk-k">return</span> <span class="tk-k">False</span>
+        major, minor = version &gt;&gt; 16, version &amp; 0xFFFF
+        <span class="tk-k">if</span> major != 3:
+            <span class="tk-k">raise</span> DatabaseError(
+                <span class="tk-s">"0A000"</span>, <span class="tk-s">f"</span><span class="tk-s">unsupported protocol version </span>{major}<span class="tk-s">.</span>{minor}<span class="tk-s">"</span>)
+        extras = [name <span class="tk-k">for</span> name <span class="tk-k">in</span> options <span class="tk-k">if</span> name.startswith(<span class="tk-s">"_pq_."</span>)]
+        <span class="tk-k">if</span> minor &gt; 0 <span class="tk-k">or</span> extras:
+            self.send(wire.oldest_version(extras))
+        name = options.get(<span class="tk-s">"user"</span>, <span class="tk-s">""</span>)
+        known = bool(self.database.catalog.users)
+        <span class="tk-k">if</span> known:
+            self.check_password(name)
+        self.database.login(name, known)
+        self.send(wire.welcome())
+        <span class="tk-k">for</span> name, value <span class="tk-k">in</span> SETTINGS.items():
+            self.send(wire.setting(name, value))
+        <span class="tk-k">return</span> <span class="tk-k">True</span>
+</code></pre></div>
+<div class="excerpt"><header><span><b>server.py</b> <span class="do">Add to the imports</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="server.py: Add to the imports"><code data-code><span class="tk-k">from</span> users <span class="tk-k">import</span> Login
+</code></pre></div>
+<p>Who is the first user? Somebody has to create the others. We make a simple rule. <strong>As long as there are no users, everybody may come in and do everything</strong>, as in all chapters before this one. The first user that you create is the <em>owner</em> of the database, and may do everything. You stay logged in as the owner. From that moment on, nobody gets in without a password, and other connections that were already open have to log in again.</p>
+<h2 id="step-2-rights-for-tables"><span class="step">Step 2</span>Rights for tables</h2>
+<p>The commands are the same as in PostgreSQL:</p>
+<div class="excerpt is-plain"><pre tabindex="0" role="region" aria-label="Terminal"><code data-code>CREATE USER mira PASSWORD 'blue door';
+GRANT SELECT ON bookings TO mira;
+</code></pre></div>
+<p>Everything that is not granted is forbidden. This is the important direction. If you forget something, a user can do too little, and will tell you about it. The other way round, nobody would tell you.</p>
+<div class="excerpt"><header><span><b>sql.py</b> <span class="do">Add to the end</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="sql.py: Add to the end"><code data-code>@dataclass
+<span class="tk-k">class</span> CreateUser:
+    name: str
+    password: str
+
+
+@dataclass
+<span class="tk-k">class</span> DropUser:
+    name: str
+
+
+@dataclass
+<span class="tk-k">class</span> AlterUser:
+    name: str
+    change: Set
+
+
+@dataclass
+<span class="tk-k">class</span> Grant:
+    rights: list                   <span class="tk-c"># such as ["select", "insert"]</span>
+    table: str
+    users: list
+    give: bool = <span class="tk-k">True</span>              <span class="tk-c"># or take away</span>
+
+
+@dataclass
+<span class="tk-k">class</span> CreatePolicy:
+    name: str
+    table: str
+    user: str                      <span class="tk-c"># or None for everybody</span>
+    tokens: list
+    tree: object
+
+
+@dataclass
+<span class="tk-k">class</span> DropPolicy:
+    name: str
+    table: str
+
+
+FALSE = Constant(<span class="tk-k">False</span>, BOOLEAN)
+RIGHTS = (<span class="tk-s">"select"</span>, <span class="tk-s">"insert"</span>, <span class="tk-s">"update"</span>, <span class="tk-s">"delete"</span>)
+</code></pre></div>
+<div class="excerpt"><header><span><b>sql.py</b> <span class="do">Replace Parser.parse_create</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="sql.py: Replace Parser.parse_create"><code data-code>    <span class="tk-k">def</span> parse_create(self):
+        <span class="tk-k">if</span> self.accept(<span class="tk-s">"unique"</span>):
+            self.expect(<span class="tk-s">"index"</span>)
+            <span class="tk-k">return</span> self.create_index(unique=<span class="tk-k">True</span>)
+        kind = self.accept(<span class="tk-s">"table"</span>, <span class="tk-s">"index"</span>, <span class="tk-s">"user"</span>, <span class="tk-s">"policy"</span>)
+        <span class="tk-k">return</span> getattr(self, <span class="tk-s">"create_"</span> + (kind <span class="tk-k">or</span> self.wrong()))()
+
+    <span class="tk-k">def</span> create_user(self):
+        name = self.name()
+        self.expect(<span class="tk-s">"password"</span>)
+        token = self.tokens[self.at]
+        <span class="tk-k">if</span> token.kind != <span class="tk-s">"text"</span>:
+            self.wrong()
+        self.at += 1
+        <span class="tk-k">return</span> CreateUser(name, token.value)
+
+    <span class="tk-k">def</span> create_policy(self):
+        name = self.name()
+        self.expect(<span class="tk-s">"on"</span>)
+        table = self.name()
+        user = self.name() <span class="tk-k">if</span> self.accept(<span class="tk-s">"to"</span>) <span class="tk-k">else</span> <span class="tk-k">None</span>
+        self.expect(<span class="tk-s">"using"</span>, <span class="tk-s">"("</span>)
+        start = self.at
+        tree = self.expression()
+        tokens = self.tokens[start:self.at]
+        self.expect(<span class="tk-s">")"</span>)
+        <span class="tk-k">return</span> CreatePolicy(name, table, user, tokens, tree)
+
+    <span class="tk-k">def</span> parse_alter(self):
+        self.expect(<span class="tk-s">"user"</span>)
+        name = self.name()
+        self.expect(<span class="tk-s">"set"</span>)
+        <span class="tk-k">return</span> AlterUser(name, self.parse_set())
+
+    <span class="tk-k">def</span> parse_grant(self, give=<span class="tk-k">True</span>):
+        rights = self.list_of(<span class="tk-k">lambda</span>: self.accept(*RIGHTS, <span class="tk-s">"all"</span>)
+                              <span class="tk-k">or</span> self.wrong())
+        self.expect(<span class="tk-s">"on"</span>)
+        self.accept(<span class="tk-s">"table"</span>)
+        table = self.name()
+        self.expect(<span class="tk-s">"to"</span> <span class="tk-k">if</span> give <span class="tk-k">else</span> <span class="tk-s">"from"</span>)
+        <span class="tk-k">return</span> Grant(list(RIGHTS) <span class="tk-k">if</span> <span class="tk-s">"all"</span> <span class="tk-k">in</span> rights <span class="tk-k">else</span> rights, table,
+                     self.list_of(self.name), give)
+
+    <span class="tk-k">def</span> parse_revoke(self):
+        <span class="tk-k">return</span> self.parse_grant(give=<span class="tk-k">False</span>)
+</code></pre></div>
+<div class="excerpt"><header><span><b>sql.py</b> <span class="do">Replace Parser.parse_drop</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="sql.py: Replace Parser.parse_drop"><code data-code>    <span class="tk-k">def</span> parse_drop(self):
+        kind = self.accept(<span class="tk-s">"table"</span>, <span class="tk-s">"index"</span>, <span class="tk-s">"user"</span>, <span class="tk-s">"policy"</span>) <span class="tk-k">or</span> (
+            self.wrong())
+        name = self.name()
+        <span class="tk-k">if</span> kind == <span class="tk-s">"policy"</span>:
+            self.expect(<span class="tk-s">"on"</span>)
+            <span class="tk-k">return</span> DropPolicy(name, self.name())
+        <span class="tk-k">return</span> {<span class="tk-s">"table"</span>: DropTable, <span class="tk-s">"index"</span>: DropIndex,
+                <span class="tk-s">"user"</span>: DropUser}[kind](name)
+</code></pre></div>
+<p>Users and rules are entries in the catalog, like tables. A change of a user writes a new entry and removes the old one, in one step:</p>
+<div class="excerpt"><header><span><b>catalog.py</b> <span class="do">Replace Catalog.__init__</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="catalog.py: Replace Catalog.__init__"><code data-code>    <span class="tk-k">def</span> __init__(self, pool):
+        self.pool = pool
+        self.heap = Heap(pool.open(<span class="tk-s">"catalog.db"</span>))
+        self.tables = {}           <span class="tk-c"># name -&gt; Table</span>
+        self.users = {}            <span class="tk-c"># name -&gt; what we know about them</span>
+        self.policies = {}         <span class="tk-c"># number of a table -&gt; its rules</span>
+        self.places = {}           <span class="tk-c"># number -&gt; where its entry is</span>
+        self.next = 1
+        entries = [ENTRY.decode(record) + (place,)
+                   <span class="tk-k">for</span> place, record <span class="tk-k">in</span> self.heap.scan()]
+        <span class="tk-k">for</span> number, kind, details, place <span class="tk-k">in</span> sorted(entries):
+            self.places[number] = place
+            self.next = number + 1
+            getattr(self, <span class="tk-s">"load_"</span> + kind)(number, json.loads(details))
+</code></pre></div>
+<div class="excerpt"><header><span><b>catalog.py</b> <span class="do">Add to the class Catalog</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="catalog.py: Add to the class Catalog"><span class="ctx">class Catalog:
+    ...
+</span><code data-code>    <span class="tk-k">def</span> load_user(self, number, details):
+        self.users[details[<span class="tk-s">"name"</span>]] = details | {<span class="tk-s">"number"</span>: number}
+
+    <span class="tk-k">def</span> user(self, name):
+        <span class="tk-k">if</span> name <span class="tk-k">not</span> <span class="tk-k">in</span> self.users:
+            <span class="tk-k">raise</span> DatabaseError(<span class="tk-s">"42704"</span>, <span class="tk-s">f'</span><span class="tk-s">role "</span>{name}<span class="tk-s">" does not exist</span><span class="tk-s">'</span>)
+        <span class="tk-k">return</span> self.users[name]
+
+    <span class="tk-k">def</span> change_user(self, name, **news):
+        user = self.user(name)
+        <span class="tk-k">with</span> self.pool.step():
+            self.forget(user[<span class="tk-s">"number"</span>])
+            self.remember(<span class="tk-s">"user"</span>, user | news)
+
+    <span class="tk-k">def</span> drop_user(self, name):
+        self.forget(self.user(name)[<span class="tk-s">"number"</span>])
+        <span class="tk-k">del</span> self.users[name]
+
+    <span class="tk-k">def</span> load_policy(self, number, details):
+        self.policies.setdefault(details[<span class="tk-s">"table"</span>], []).append(
+            details | {<span class="tk-s">"number"</span>: number})
+
+    <span class="tk-k">def</span> drop_policy(self, table, name):
+        <span class="tk-k">for</span> policy <span class="tk-k">in</span> self.policies.get(table.number, []):
+            <span class="tk-k">if</span> policy[<span class="tk-s">"name"</span>] == name:
+                self.forget(policy[<span class="tk-s">"number"</span>])
+                self.policies[table.number].remove(policy)
+                <span class="tk-k">return</span>
+        <span class="tk-k">raise</span> DatabaseError(<span class="tk-s">"42704"</span>, <span class="tk-s">f'</span><span class="tk-s">policy "</span>{name}<span class="tk-s">" for table </span><span class="tk-s">'</span>
+                            <span class="tk-s">f'</span><span class="tk-s">"</span>{table.name}<span class="tk-s">" does not exist</span><span class="tk-s">'</span>)
+</code></pre></div>
+<div class="excerpt"><header><span><b>catalog.py</b> <span class="do">Replace Catalog.drop_table</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="catalog.py: Replace Catalog.drop_table"><code data-code>    <span class="tk-k">def</span> drop_table(self, name):
+        table = self.table(name)
+        <span class="tk-k">with</span> self.pool.step():
+            self.forget_stats(table)
+            <span class="tk-k">for</span> part <span class="tk-k">in</span> [table, *table.indexes]:
+                self.forget(part.number)
+            <span class="tk-k">for</span> policy <span class="tk-k">in</span> self.policies.pop(table.number, []):
+                self.forget(policy[<span class="tk-s">"number"</span>])
+        <span class="tk-k">del</span> self.tables[name]
+        <span class="tk-k">for</span> part <span class="tk-k">in</span> [table, *table.indexes]:
+            self.pool.drop(<span class="tk-s">f"</span>{part.number}<span class="tk-s">.db</span><span class="tk-s">"</span>)
+</code></pre></div>
+<p>Which rights does a statement need? A query reads its tables. A <code>DELETE</code> also reads, because its condition can ask questions about a row. And everything that is not on this list, such as <code>DROP TABLE</code> or <code>CREATE USER</code>, is for the owner only:</p>
+<div class="excerpt"><header><span><b>users.py</b> <span class="do">Add to the end</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="users.py: Add to the end"><code data-code><span class="tk-k">def</span> needs(statement):
+    <span class="tk-s">"""Pairs of a right and a table that a statement needs."""</span>
+    kind = type(statement).__name__.lower()
+    <span class="tk-k">if</span> kind == <span class="tk-s">"select"</span>:
+        <span class="tk-k">for</span> source <span class="tk-k">in</span> statement.tables:
+            <span class="tk-k">if</span> source.args <span class="tk-k">is</span> <span class="tk-k">None</span>:
+                <span class="tk-k">yield</span> <span class="tk-s">"select"</span>, source.table
+                <span class="tk-k">if</span> statement.lock:
+                    <span class="tk-k">yield</span> <span class="tk-s">"update"</span>, source.table
+    <span class="tk-k">elif</span> kind == <span class="tk-s">"explain"</span>:
+        <span class="tk-k">yield</span> <span class="tk-k">from</span> needs(statement.query)
+    <span class="tk-k">elif</span> kind == <span class="tk-s">"insert"</span>:
+        <span class="tk-k">yield</span> <span class="tk-s">"insert"</span>, statement.table
+        <span class="tk-k">if</span> statement.query:
+            <span class="tk-k">yield</span> <span class="tk-k">from</span> needs(statement.query)
+    <span class="tk-k">elif</span> kind <span class="tk-k">in</span> (<span class="tk-s">"update"</span>, <span class="tk-s">"delete"</span>):
+        <span class="tk-k">yield</span> kind, statement.source.table
+        <span class="tk-k">yield</span> <span class="tk-s">"select"</span>, statement.source.table
+    <span class="tk-k">elif</span> kind <span class="tk-k">not</span> <span class="tk-k">in</span> (<span class="tk-s">"begin"</span>, <span class="tk-s">"commit"</span>, <span class="tk-s">"rollback"</span>, <span class="tk-s">"set"</span>):
+        <span class="tk-k">yield</span> <span class="tk-s">"own"</span>, kind
+</code></pre></div>
+<p>The database asks this question in one place, before it runs any statement. One statement can hide behind another one, as in <code>SELECT 1; DROP TABLE bookings</code>. That makes no difference, because each of them comes through here by itself.</p>
+<div class="excerpt"><header><span><b>database.py</b> <span class="do">Replace Database.execute</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="database.py: Replace Database.execute"><code data-code>    <span class="tk-k">def</span> execute(self, statement):
+        kind = type(statement).__name__.lower()
+        run = getattr(self, <span class="tk-s">"run_"</span> + kind)
+        ending = kind <span class="tk-k">in</span> (<span class="tk-s">"commit"</span>, <span class="tk-s">"rollback"</span>)
+        <span class="tk-k">if</span> self.transaction <span class="tk-k">and</span> self.transaction.failed <span class="tk-k">and</span> <span class="tk-k">not</span> ending:
+            <span class="tk-k">raise</span> DatabaseError(<span class="tk-s">"25P02"</span>, <span class="tk-s">"current transaction is aborted, "</span>
+                                <span class="tk-s">"commands ignored until end of transaction "</span>
+                                <span class="tk-s">"block"</span>)
+        <span class="tk-k">if</span> ending <span class="tk-k">or</span> kind == <span class="tk-s">"begin"</span>:
+            <span class="tk-k">return</span> run(statement)
+        self.allow(statement)
+        <span class="tk-k">if</span> kind <span class="tk-k">in</span> ALONE:
+            self.stand_alone(ALONE[kind])
+        <span class="tk-k">if</span> <span class="tk-k">not</span> self.transaction:
+            self.transaction = Transaction(self.transactions)
+        self.transaction.look()
+        self.transaction.allows = self.allows
+        limit = self.settings[<span class="tk-s">"statement_timeout"</span>]
+        self.transaction.deadline = limit <span class="tk-k">and</span> time.monotonic() + limit / 1000
+        <span class="tk-k">return</span> run(statement)
+
+    <span class="tk-k">def</span> login(self, name, known):
+        <span class="tk-s">"""`known` means that the name has been proved."""</span>
+        self.name = name
+        <span class="tk-k">if</span> known:
+            self.user = name
+            self.settings |= self.catalog.users[name][<span class="tk-s">"limits"</span>]
+
+    <span class="tk-k">def</span> me(self):
+        <span class="tk-s">"""The user's entry, or None for somebody who may do all."""</span>
+        <span class="tk-k">if</span> <span class="tk-k">not</span> self.catalog.users:
+            <span class="tk-k">return</span> <span class="tk-k">None</span>
+        <span class="tk-k">if</span> self.user <span class="tk-k">is</span> <span class="tk-k">None</span>:
+            <span class="tk-k">raise</span> DatabaseError(<span class="tk-s">"28000"</span>, <span class="tk-s">"there are users now, log in again"</span>)
+        user = self.catalog.user(self.user)
+        <span class="tk-k">return</span> <span class="tk-k">None</span> <span class="tk-k">if</span> user[<span class="tk-s">"owner"</span>] <span class="tk-k">else</span> user
+
+    <span class="tk-k">def</span> allow(self, statement):
+        <span class="tk-s">"""Raise an error if the user may not do this."""</span>
+        user = self.me()
+        <span class="tk-k">if</span> user <span class="tk-k">is</span> <span class="tk-k">None</span>:
+            <span class="tk-k">return</span>
+        <span class="tk-k">for</span> right, name <span class="tk-k">in</span> needs(statement):
+            <span class="tk-k">if</span> right == <span class="tk-s">"own"</span>:
+                <span class="tk-k">raise</span> DatabaseError(<span class="tk-s">"42501"</span>, <span class="tk-s">"only the owner of the database "</span>
+                                    <span class="tk-s">"may do this"</span>)
+            table = self.catalog.table(name)
+            <span class="tk-k">if</span> right <span class="tk-k">not</span> <span class="tk-k">in</span> user[<span class="tk-s">"rights"</span>].get(str(table.number), ()):
+                <span class="tk-k">raise</span> DatabaseError(
+                    <span class="tk-s">"42501"</span>, <span class="tk-s">f"</span><span class="tk-s">permission denied for table </span>{name}<span class="tk-s">"</span>)
+</code></pre></div>
+<div class="excerpt"><header><span><b>database.py</b> <span class="do">Add to the function Database.__init__</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="database.py: Add to the function Database.__init__"><span class="ctx">class Database:
+    def __init__(self, folder, pages=1024):
+        ...
+</span><code data-code>        self.name, self.user = <span class="tk-s">""</span>, <span class="tk-k">None</span>        <span class="tk-c"># see `login`</span>
+</code></pre></div>
+<div class="excerpt"><header><span><b>transactions.py</b> <span class="do">Add to the function Transaction.__init__</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="transactions.py: Add to the function Transaction.__init__"><span class="ctx">class Transaction:
+    def __init__(self, manager):
+        ...
+</span><code data-code>        self.allows = <span class="tk-k">None</span>         <span class="tk-c"># checks new rows</span>
+        self.deadline = 0          <span class="tk-c"># when the statement has to be done</span>
+</code></pre></div>
+<div class="excerpt"><header><span><b>database.py</b> <span class="do">Add to the class Database</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="database.py: Add to the class Database"><span class="ctx">class Database:
+    ...
+</span><code data-code>    <span class="tk-k">def</span> run_createuser(self, statement):
+        name, users = statement.name, self.catalog.users
+        <span class="tk-k">if</span> name <span class="tk-k">in</span> users:
+            <span class="tk-k">raise</span> DatabaseError(<span class="tk-s">"42710"</span>, <span class="tk-s">f'</span><span class="tk-s">role "</span>{name}<span class="tk-s">" already exists</span><span class="tk-s">'</span>)
+        self.catalog.remember(<span class="tk-s">"user"</span>, make_secret(statement.password) | {
+            <span class="tk-s">"name"</span>: name, <span class="tk-s">"owner"</span>: <span class="tk-k">not</span> users, <span class="tk-s">"rights"</span>: {}, <span class="tk-s">"limits"</span>: {}})
+        <span class="tk-k">if</span> len(users) == 1:
+            self.name = self.user = name
+        <span class="tk-k">return</span> Result(<span class="tk-s">"CREATE ROLE"</span>)
+
+    <span class="tk-k">def</span> run_dropuser(self, statement):
+        <span class="tk-k">if</span> self.catalog.user(statement.name)[<span class="tk-s">"owner"</span>]:
+            <span class="tk-k">raise</span> DatabaseError(<span class="tk-s">"42501"</span>, <span class="tk-s">"the owner has to stay"</span>)
+        self.catalog.drop_user(statement.name)
+        <span class="tk-k">return</span> Result(<span class="tk-s">"DROP ROLE"</span>)
+
+    <span class="tk-k">def</span> run_grant(self, statement):
+        number = str(self.catalog.table(statement.table).number)
+        <span class="tk-k">for</span> name <span class="tk-k">in</span> statement.users:
+            rights = self.catalog.user(name)[<span class="tk-s">"rights"</span>]
+            some, given = set(rights.get(number, ())), set(statement.rights)
+            some = some | given <span class="tk-k">if</span> statement.give <span class="tk-k">else</span> some - given
+            self.catalog.change_user(name, rights=rights | {
+                number: sorted(some)})
+        <span class="tk-k">return</span> Result(<span class="tk-s">"GRANT"</span> <span class="tk-k">if</span> statement.give <span class="tk-k">else</span> <span class="tk-s">"REVOKE"</span>)
+</code></pre></div>
+<div class="excerpt"><header><span><b>database.py</b> <span class="do">Add to the imports</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="database.py: Add to the imports"><code data-code><span class="tk-k">from</span> users <span class="tk-k">import</span> make_secret, needs
+</code></pre></div>
+<h2 id="step-3-rules-for-rows"><span class="step">Step 3</span>Rules for rows</h2>
+<p>Mira may read the table <code>bookings</code>. But she should only find her own ones there. A <em>policy</em> is a condition that the owner writes, and that the database adds to every query by itself:</p>
+<div class="excerpt is-plain"><pre tabindex="0" role="region" aria-label="Terminal"><code data-code>CREATE POLICY own ON bookings USING (customer = current_user);
+</code></pre></div>
+<p><code>current_user</code> is the name with which a client has logged in. Nobody can change it with a query. That is why the assistant logs in as the customer for whom it works, and not as “assistant”.</p>
+<div class="excerpt"><header><span><b>sql.py</b> <span class="do">Replace Parser.__init__</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="sql.py: Replace Parser.__init__"><code data-code>    <span class="tk-k">def</span> __init__(self, sql, user=<span class="tk-s">""</span>):
+        self.tokens = tokens(sql)
+        self.at = 0
+        self.user = user           <span class="tk-c"># what current_user means</span>
+</code></pre></div>
+<div class="excerpt"><header><span><b>sql.py</b> <span class="do">Replace Parser.value</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="sql.py: Replace Parser.value"><code data-code>    <span class="tk-k">def</span> value(self):
+        token = self.tokens[self.at]
+        <span class="tk-k">if</span> token.kind == <span class="tk-s">"number"</span>:
+            self.at += 1
+            <span class="tk-k">return</span> self.number(token.value)
+        <span class="tk-k">if</span> token.kind == <span class="tk-s">"text"</span>:
+            self.at += 1
+            <span class="tk-k">return</span> Constant(token.value, UNKNOWN)
+        <span class="tk-k">if</span> self.accept(<span class="tk-s">"null"</span>):
+            <span class="tk-k">return</span> NULL
+        <span class="tk-k">if</span> word := self.accept(<span class="tk-s">"true"</span>, <span class="tk-s">"false"</span>):
+            <span class="tk-k">return</span> Constant(word == <span class="tk-s">"true"</span>, BOOLEAN)
+        <span class="tk-k">if</span> self.accept(<span class="tk-s">"current_user"</span>):
+            <span class="tk-k">return</span> Constant(self.user, TEXT)
+        <span class="tk-k">if</span> self.accept(<span class="tk-s">"not"</span>):
+            <span class="tk-k">return</span> Call(<span class="tk-s">"not"</span>, (self.expression(3),))
+        <span class="tk-k">if</span> self.accept(<span class="tk-s">"-"</span>):
+            <span class="tk-k">return</span> Call(<span class="tk-s">"minus"</span>, (self.expression(10),))
+        <span class="tk-k">if</span> self.accept(<span class="tk-s">"("</span>):
+            trees = self.list_of(self.expression)
+            self.expect(<span class="tk-s">")"</span>)
+            <span class="tk-k">return</span> trees[0] <span class="tk-k">if</span> len(trees) == 1 <span class="tk-k">else</span> Call(<span class="tk-s">"row"</span>, tuple(trees))
+        name = self.name()
+        <span class="tk-k">if</span> self.accept(<span class="tk-s">"("</span>):
+            <span class="tk-k">return</span> Call(name, self.arguments())
+        <span class="tk-k">if</span> self.accept(<span class="tk-s">"."</span>):
+            <span class="tk-k">return</span> Star(name) <span class="tk-k">if</span> self.accept(<span class="tk-s">"*"</span>) <span class="tk-k">else</span> Column(
+                self.name(), name)
+        <span class="tk-k">return</span> Column(name)
+</code></pre></div>
+<div class="excerpt"><header><span><b>sql.py</b> <span class="do">Add to the imports</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="sql.py: Add to the imports"><code data-code><span class="tk-k">from</span> values <span class="tk-k">import</span> TEXT
+</code></pre></div>
+<div class="excerpt"><header><span><b>database.py</b> <span class="do">Replace Database.run</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="database.py: Replace Database.run"><code data-code>    <span class="tk-k">def</span> run(self, sql):
+        <span class="tk-s">"""Give one result for every statement in `sql`."""</span>
+        <span class="tk-k">try</span>:
+            statements = Parser(sql, self.name).statements()
+            <span class="tk-k">for</span> i, statement <span class="tk-k">in</span> enumerate(statements, 1):
+                <span class="tk-k">with</span> self.lock:
+                    result = self.execute(statement)
+                    <span class="tk-k">if</span> i == len(statements):
+                        self.finish()
+                <span class="tk-k">yield</span> result
+        <span class="tk-k">except</span> Exception:
+            <span class="tk-k">with</span> self.lock:
+                self.give_up()
+            <span class="tk-k">raise</span>
+</code></pre></div>
+<p>The catalog keeps the condition as a list of tokens. For each query, the parser reads it again, with the name of the user who asks. If a table has several policies, a row is visible when one of them allows it. If a table has policies, but none for this user, nothing is visible.</p>
+<div class="excerpt"><header><span><b>database.py</b> <span class="do">Add to the class Database</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="database.py: Add to the class Database"><span class="ctx">class Database:
+    ...
+</span><code data-code>    <span class="tk-k">def</span> run_createpolicy(self, statement):
+        table = self.catalog.table(statement.table)
+        Compiler(table.columns()).condition(statement.tree, <span class="tk-s">"USING"</span>)
+        <span class="tk-k">if</span> statement.user:
+            self.catalog.user(statement.user)
+        <span class="tk-k">if</span> any(policy[<span class="tk-s">"name"</span>] == statement.name <span class="tk-k">for</span> policy
+               <span class="tk-k">in</span> self.catalog.policies.get(table.number, ())):
+            <span class="tk-k">raise</span> DatabaseError(<span class="tk-s">"42710"</span>, <span class="tk-s">f'</span><span class="tk-s">policy "</span>{statement.name}<span class="tk-s">" for </span><span class="tk-s">'</span>
+                                <span class="tk-s">f'</span><span class="tk-s">table "</span>{table.name}<span class="tk-s">" already exists</span><span class="tk-s">'</span>)
+        self.catalog.remember(<span class="tk-s">"policy"</span>, {
+            <span class="tk-s">"table"</span>: table.number, <span class="tk-s">"name"</span>: statement.name,
+            <span class="tk-s">"user"</span>: statement.user, <span class="tk-s">"tokens"</span>: statement.tokens})
+        <span class="tk-k">return</span> Result(<span class="tk-s">"CREATE POLICY"</span>)
+
+    <span class="tk-k">def</span> run_droppolicy(self, statement):
+        self.catalog.drop_policy(self.catalog.table(statement.table),
+                                 statement.name)
+        <span class="tk-k">return</span> Result(<span class="tk-s">"DROP POLICY"</span>)
+
+    <span class="tk-k">def</span> rule(self, table, alias):
+        <span class="tk-s">"""The condition for the rows this user may see, or None."""</span>
+        policies = self.catalog.policies.get(table.number)
+        <span class="tk-k">if</span> self.me() <span class="tk-k">is</span> <span class="tk-k">None</span> <span class="tk-k">or</span> <span class="tk-k">not</span> policies:
+            <span class="tk-k">return</span> <span class="tk-k">None</span>
+        rule = FALSE
+        <span class="tk-k">for</span> policy <span class="tk-k">in</span> policies:
+            <span class="tk-k">if</span> policy[<span class="tk-s">"user"</span>] <span class="tk-k">in</span> (<span class="tk-k">None</span>, self.user):
+                parser = Parser(<span class="tk-s">""</span>, self.name)
+                parser.tokens = [Token(*token) <span class="tk-k">for</span> token <span class="tk-k">in</span>
+                                 policy[<span class="tk-s">"tokens"</span>]] + parser.tokens
+                tree = parser.expression()
+                rule = tree <span class="tk-k">if</span> rule <span class="tk-k">is</span> FALSE <span class="tk-k">else</span> Call(<span class="tk-s">"or"</span>, (rule, tree))
+        <span class="tk-k">return</span> change(rule, <span class="tk-k">lambda</span> part: Column(part.name, alias)
+                      <span class="tk-k">if</span> isinstance(part, Column) <span class="tk-k">else</span> <span class="tk-k">None</span>)
+</code></pre></div>
+<div class="excerpt"><header><span><b>database.py</b> <span class="do">Add to the imports</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="database.py: Add to the imports"><code data-code><span class="tk-k">from</span> sql <span class="tk-k">import</span> FALSE, Call, Token, change
+</code></pre></div>
+<p>The planner adds the rules at the very beginning, before it thinks about anything else. All that it does later, whatever index or kind of join it chooses, already contains them:</p>
+<div class="excerpt"><header><span><b>planner.py</b> <span class="do">Replace Planner.__init__</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="planner.py: Replace Planner.__init__"><code data-code>    <span class="tk-k">def</span> __init__(self, catalog, settings=<span class="tk-k">None</span>, rule=<span class="tk-k">None</span>):
+        self.catalog, self.settings = catalog, settings
+        self.rule = rule <span class="tk-k">or</span> (<span class="tk-k">lambda</span> table, alias: <span class="tk-k">None</span>)
+
+    <span class="tk-k">def</span> guard(self, select):
+        <span class="tk-s">"""The same query, about the rows that the user may see."""</span>
+        tables, rules = [], []
+        <span class="tk-k">for</span> source <span class="tk-k">in</span> select.tables:
+            rule = <span class="tk-k">None</span> <span class="tk-k">if</span> source.args <span class="tk-k">is</span> <span class="tk-k">not</span> <span class="tk-k">None</span> <span class="tk-k">else</span> self.rule(
+                self.catalog.table(source.table), source.alias)
+            <span class="tk-k">if</span> rule <span class="tk-k">and</span> source.left:
+                source = source._replace(on=and_all([rule, source.on]))
+            <span class="tk-k">elif</span> rule:
+                rules.append(rule)
+            tables.append(source)
+        <span class="tk-k">if</span> select.where:
+            rules.append(select.where)
+        <span class="tk-k">return</span> dataclasses.replace(select, tables=tables,
+                                   where=and_all(rules))
+</code></pre></div>
+<div class="excerpt"><header><span><b>planner.py</b> <span class="do">Replace Planner.select</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="planner.py: Replace Planner.select"><code data-code>    <span class="tk-k">def</span> select(self, select):
+        <span class="tk-s">"""Give the top step and the names and types of the result."""</span>
+        self.all_columns = []
+        select = self.guard(select)
+        node = self.read(select)
+        items = expand(select.items, self.all_columns)
+        order = [entry._replace(tree=self.meant(entry.tree, items))
+                 <span class="tk-k">for</span> entry <span class="tk-k">in</span> select.order]
+        calls = [part <span class="tk-k">for</span> tree <span class="tk-k">in</span> [item.tree <span class="tk-k">for</span> item <span class="tk-k">in</span> items]
+                 + [entry.tree <span class="tk-k">for</span> entry <span class="tk-k">in</span> order] + [select.having]
+                 <span class="tk-k">for</span> part <span class="tk-k">in</span> parts(tree) <span class="tk-k">if</span> is_aggregate(part)]
+        grouped = bool(select.groups <span class="tk-k">or</span> select.having <span class="tk-k">or</span> calls)
+        <span class="tk-k">if</span> select.lock:
+            node = self.locked(select, node, grouped)
+        <span class="tk-k">if</span> grouped:
+            node, replace = self.group(select, node, items, calls)
+            items = [Item(replace(item.tree), item.name) <span class="tk-k">for</span> item <span class="tk-k">in</span> items]
+            order = [entry._replace(tree=replace(entry.tree))
+                     <span class="tk-k">for</span> entry <span class="tk-k">in</span> order]
+        <span class="tk-k">else</span>:
+            node, order = self.ranked(select, node, order)
+        <span class="tk-k">return</span> self.finish(select, node, items, order)
+</code></pre></div>
+<div class="excerpt"><header><span><b>planner.py</b> <span class="do">Replace Planner.targets</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="planner.py: Replace Planner.targets"><code data-code>    <span class="tk-k">def</span> targets(self, source, where):
+        <span class="tk-s">"""The rows that UPDATE or DELETE is about, and the condition."""</span>
+        select = self.guard(Select([], [source], where))
+        <span class="tk-k">return</span> self.read(select), select.where
+</code></pre></div>
+<div class="excerpt"><header><span><b>database.py</b> <span class="do">Replace Database.targets</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="database.py: Replace Database.targets"><code data-code>    <span class="tk-k">def</span> targets(self, statement):
+        <span class="tk-s">"""The plan that finds the rows, and the condition by itself."""</span>
+        planner = Planner(self.catalog, self.settings, self.rule)
+        node, where = planner.targets(statement.source, statement.where)
+        attach(node, self.transaction)
+        <span class="tk-k">return</span> node, Compiler(node.columns).condition(where <span class="tk-k">or</span> TRUE, <span class="tk-s">"WHERE"</span>)
+</code></pre></div>
+<div class="excerpt"><header><span><b>database.py</b> <span class="do">Replace Database.plan</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="database.py: Replace Database.plan"><code data-code>    <span class="tk-k">def</span> plan(self, select):
+        <span class="tk-s">"""The top step, and the names and types of the result."""</span>
+        planner = Planner(self.catalog, self.settings, self.rule)
+        node, header = planner.select(select)
+        attach(node, self.transaction)
+        <span class="tk-k">return</span> node, header
+</code></pre></div>
+<p>A policy also has to look at <em>new</em> rows. Otherwise Mira could write a booking in the name of somebody else:</p>
+<div class="excerpt"><header><span><b>database.py</b> <span class="do">Add to the class Database</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="database.py: Add to the class Database"><span class="ctx">class Database:
+    ...
+</span><code data-code>    <span class="tk-k">def</span> allows(self, table, row):
+        <span class="tk-s">"""Refuse a new row that its writer would not see."""</span>
+        rule = self.rule(table, table.name)
+        <span class="tk-k">if</span> rule:
+            test = Compiler(table.columns()).condition(rule, <span class="tk-s">"USING"</span>)
+            <span class="tk-k">if</span> test(row + (<span class="tk-k">None</span>, <span class="tk-k">None</span>, <span class="tk-k">None</span>)) <span class="tk-k">is</span> <span class="tk-k">not</span> <span class="tk-k">True</span>:
+                <span class="tk-k">raise</span> DatabaseError(<span class="tk-s">"42501"</span>, <span class="tk-s">"new row violates row-level "</span>
+                                    <span class="tk-s">"security policy for table "</span>
+                                    <span class="tk-s">f'</span><span class="tk-s">"</span>{table.name}<span class="tk-s">"</span><span class="tk-s">'</span>)
+</code></pre></div>
+<div class="excerpt"><header><span><b>table.py</b> <span class="do">Replace Table.insert</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="table.py: Replace Table.insert"><code data-code>    <span class="tk-k">def</span> insert(self, row, transaction):
+        <span class="tk-k">if</span> transaction.allows:
+            transaction.allows(self, row)
+        self.check(row)
+        <span class="tk-k">while</span> <span class="tk-k">True</span>:
+            <span class="tk-k">try</span>:
+                <span class="tk-k">for</span> index <span class="tk-k">in</span> self.indexes:
+                    index.check(row, transaction)
+                <span class="tk-k">break</span>
+            <span class="tk-k">except</span> Waited:         <span class="tk-c"># then check all of them again</span>
+                <span class="tk-k">pass</span>
+        header = VERSION.pack(transaction.mark(), 0, *NOWHERE)
+        record = header + self.layout.encode(row)
+        place = self.heap.insert(record)
+        <span class="tk-k">for</span> index <span class="tk-k">in</span> self.indexes:
+            index.insert(row, place)
+        transaction.writes.append((self, self.row(place, record)))
+        <span class="tk-k">return</span> place
+</code></pre></div>
+<h2 id="step-4-the-rule-comes-first"><span class="step">Step 4</span>The rule comes first</h2>
+<p>There is a hole left. Look at this query from Mira:</p>
+<div class="excerpt is-plain"><pre tabindex="0" role="region" aria-label="Terminal"><code data-code>SELECT id FROM bookings WHERE wish::integer = 1;
+</code></pre></div>
+<p>A wish is a text, and not a number. If the database checks <em>her</em> condition first, it tries to convert somebody else’s wish, and fails with the message <code>invalid input for type integer: "No strobe lights, please. I have epilepsy."</code>. The row is hidden, and its content is in the error message.</p>
+<p>So the order counts. First the rule, and only if it is true, the rest. The <code>AND</code> from chapter 5 almost does this, but if its left side is <code>NULL</code>, it still looks at the right side. For conditions that select rows, a strict order is right: stop at the first part that is not true.</p>
+<div class="excerpt"><header><span><b>expressions.py</b> <span class="do">Add to the end</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="expressions.py: Add to the end"><code data-code><span class="tk-k">def</span> in_order(tests):
+    <span class="tk-s">"""True if all are true. Stops at the first one that is not."""</span>
+    <span class="tk-k">def</span> run(row):
+        <span class="tk-k">for</span> test <span class="tk-k">in</span> tests:
+            <span class="tk-k">if</span> test(row) <span class="tk-k">is</span> <span class="tk-k">not</span> <span class="tk-k">True</span>:
+                <span class="tk-k">return</span> <span class="tk-k">False</span>
+        <span class="tk-k">return</span> <span class="tk-k">True</span>
+    <span class="tk-k">return</span> run
+</code></pre></div>
+<div class="excerpt"><header><span><b>expressions.py</b> <span class="do">Replace Compiler.compile</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="expressions.py: Replace Compiler.compile"><code data-code>    <span class="tk-k">def</span> compile(self, tree):
+        <span class="tk-k">if</span> isinstance(tree, Call) <span class="tk-k">and</span> tree.name <span class="tk-k">in</span> DISTANCES:
+            typed = self.distance(tree)
+        <span class="tk-k">elif</span> isinstance(tree, Call) <span class="tk-k">and</span> tree.name == <span class="tk-s">"&lt;@&gt;"</span>:
+            typed = self.match(tree)
+        <span class="tk-k">elif</span> isinstance(tree, Call) <span class="tk-k">and</span> tree.name == <span class="tk-s">"AND"</span>:
+            typed = Typed(in_order([self.condition(part, <span class="tk-s">"WHERE"</span>)
+                                    <span class="tk-k">for</span> part <span class="tk-k">in</span> tree.args]), BOOLEAN)
+        <span class="tk-k">else</span>:
+            kind = type(tree).__name__.lower()
+            typed = getattr(self, <span class="tk-s">"compile_"</span> + kind)(tree)
+        <span class="tk-k">if</span> isinstance(tree, Call) <span class="tk-k">and</span> <span class="tk-k">not</span> any(
+                isinstance(part, (Column, Slot)) <span class="tk-k">for</span> part <span class="tk-k">in</span> parts(tree)):
+            <span class="tk-k">return</span> Typed(once(typed.run), typed.type)
+        <span class="tk-k">return</span> typed
+</code></pre></div>
+<p>An <code>AND</code> that somebody has written is called <code>and</code> in the tree. Ours, with capital letters, is the strict one. The planner uses it whenever it puts conditions together:</p>
+<div class="excerpt"><header><span><b>planner.py</b> <span class="do">Replace and_all</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="planner.py: Replace and_all"><code data-code><span class="tk-k">def</span> and_all(conditions):
+    <span class="tk-s">"""The opposite of split_and. The order stays as it is."""</span>
+    <span class="tk-k">if</span> len(conditions) &lt; 2:
+        <span class="tk-k">return</span> conditions[0] <span class="tk-k">if</span> conditions <span class="tk-k">else</span> <span class="tk-k">None</span>
+    <span class="tk-k">return</span> Call(<span class="tk-s">"AND"</span>, tuple(conditions))
+</code></pre></div>
+<div class="excerpt"><header><span><b>access.py</b> <span class="do">Replace split_and</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="access.py: Replace split_and"><code data-code><span class="tk-k">def</span> split_and(tree):
+    <span class="tk-s">"""The parts of a condition that all have to be true."""</span>
+    <span class="tk-k">if</span> isinstance(tree, Call) <span class="tk-k">and</span> tree.name <span class="tk-k">in</span> (<span class="tk-s">"and"</span>, <span class="tk-s">"AND"</span>):
+        <span class="tk-k">return</span> [part <span class="tk-k">for</span> arg <span class="tk-k">in</span> tree.args <span class="tk-k">for</span> part <span class="tk-k">in</span> split_and(arg)]
+    <span class="tk-k">return</span> [] <span class="tk-k">if</span> tree <span class="tk-k">is</span> <span class="tk-k">None</span> <span class="tk-k">else</span> [tree]
+</code></pre></div>
+<div class="excerpt"><header><span><b>sql.py</b> <span class="do">Add to the end</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="sql.py: Add to the end"><code data-code>STRENGTH[<span class="tk-s">"AND"</span>] = STRENGTH[<span class="tk-s">"and"</span>]
+</code></pre></div>
+<h2 id="step-5-search-among-the-permitted-rows"><span class="step">Step 5</span>Search among the permitted rows</h2>
+<p>What does the rule do to a search by meaning? There are three moments at which you can filter.</p>
+<ul><li><strong>After the search.</strong> Take the nearest 40 and throw out what is not allowed. If one booking in a hundred belongs to Mira, probably nothing is left. In chapter 14, you searched again, twice as widely, until there was enough.</li><li><strong>Before the search.</strong> Read all of Mira’s bookings through an index, and compare each of them. This is exact, and very fast if she has 20 bookings. If somebody may see half of the table, it is slow.</li><li><strong>During the search.</strong> Walk through the graph as always, also over forbidden nodes. But only put permitted ones on the list of the best. The walk ends when the list is full of rows that count.</li></ul>
+<figure class="fig" id="filter"><span class="fig-label">FIG_033</span><div class="fig-body" data-fig="filter"><noscript>This figure needs JavaScript.</noscript></div><figcaption><b>Before, during or after?</b> Change how many events are permitted, and compare the three ways.</figcaption></figure>
+<p>Why must the walk go over forbidden nodes? If it avoided them, Mira’s bookings would be islands in the graph with no path between them.</p>
+<p>Filtering during the walk replaces the repeated search from chapter 14. It never has to start over, because one walk goes on until its list is full. The walk gets a function <code>fits</code>:</p>
+<div class="excerpt"><header><span><b>hnsw.py</b> <span class="do">Replace Graph.walk</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="hnsw.py: Replace Graph.walk"><code data-code>    <span class="tk-k">def</span> walk(self, vector, start, width, layer, fits=<span class="tk-k">None</span>):
+        <span class="tk-s">"""The nearest nodes that we can reach, as (distance, id)."""</span>
+        seen = {id <span class="tk-k">for</span> _, id <span class="tk-k">in</span> start}
+        todo, best = list(start), [(-far, id) <span class="tk-k">for</span> far, id <span class="tk-k">in</span> start
+                                   <span class="tk-k">if</span> <span class="tk-k">not</span> fits <span class="tk-k">or</span> fits(id)]
+        heapify(todo)
+        heapify(best)              <span class="tk-c"># the worst of the best comes first</span>
+        <span class="tk-k">while</span> todo:
+            far, here = heappop(todo)
+            <span class="tk-k">if</span> len(best) &gt;= width <span class="tk-k">and</span> far &gt; -best[0][0]:
+                <span class="tk-k">break</span>              <span class="tk-c"># everything else is even farther away</span>
+            <span class="tk-k">for</span> id <span class="tk-k">in</span> self.links(here, layer):
+                <span class="tk-k">if</span> id <span class="tk-k">in</span> seen:
+                    <span class="tk-k">continue</span>
+                seen.add(id)
+                far = math.dist(vector, self.vector(id))
+                <span class="tk-k">if</span> len(best) &lt; width <span class="tk-k">or</span> far &lt; -best[0][0]:
+                    heappush(todo, (far, id))
+                    <span class="tk-k">if</span> fits <span class="tk-k">and</span> <span class="tk-k">not</span> fits(id):
+                        <span class="tk-k">continue</span>       <span class="tk-c"># walk over it, but do not keep it</span>
+                    heappush(best, (-far, id))
+                    <span class="tk-k">if</span> len(best) &gt; width:
+                        heappop(best)
+        <span class="tk-k">return</span> sorted((-far, id) <span class="tk-k">for</span> far, id <span class="tk-k">in</span> best)
+</code></pre></div>
+<div class="excerpt"><header><span><b>hnsw.py</b> <span class="do">Replace Graph.nearest</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="hnsw.py: Replace Graph.nearest"><code data-code>    <span class="tk-k">def</span> nearest(self, vector, width, fits=<span class="tk-k">None</span>):
+        id, layers = self.entry()
+        <span class="tk-k">if</span> <span class="tk-k">not</span> id:
+            <span class="tk-k">return</span> []
+        found = [(math.dist(vector, self.vector(id)), id)]
+        <span class="tk-k">for</span> layer <span class="tk-k">in</span> range(layers - 1, 0, -1):
+            found = self.walk(vector, found, 1, layer)
+        <span class="tk-k">return</span> self.walk(vector, found, width, 0, fits)
+</code></pre></div>
+<p>The step reads the row of each node on the way, and asks whether it is visible and fulfils the condition:</p>
+<div class="excerpt"><header><span><b>nodes.py</b> <span class="do">Replace GraphScan</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="nodes.py: Replace GraphScan"><code data-code><span class="tk-k">class</span> GraphScan(IndexScan):
+    <span class="tk-s">"""The rows in the order of their distance from a point."""</span>
+
+    <span class="tk-k">def</span> __init__(self, table, alias, index, point, width, test):
+        self.table, self.columns = table, table.columns(alias)
+        self.index, self.point, self.width = index, point, width
+        self.test = test
+
+    <span class="tk-k">def</span> rows(self):
+        graph, found = self.index.graph, {}
+
+        <span class="tk-k">def</span> fits(id):
+            self.transaction.check_time()
+            rows = [self.table.read(place, self.transaction.snapshot)
+                    <span class="tk-k">for</span> place <span class="tk-k">in</span> graph.places(id)]
+            found[id] = [row <span class="tk-k">for</span> row <span class="tk-k">in</span> rows
+                         <span class="tk-k">if</span> row <span class="tk-k">and</span> self.test(row) <span class="tk-k">is</span> <span class="tk-k">True</span>]
+            <span class="tk-k">return</span> bool(found[id])
+
+        <span class="tk-k">for</span> _, id <span class="tk-k">in</span> graph.nearest(self.point, self.width, fits):
+            <span class="tk-k">yield</span> <span class="tk-k">from</span> found[id]
+</code></pre></div>
+<p>Now the planner compares the ways again. If a tenth of the rows fit, the walk has to see about ten times as many nodes to fill its list. If this costs more than reading all permitted rows and sorting them, it takes the other way, and that is the filter <em>before</em> the search:</p>
+<div class="excerpt"><header><span><b>planner.py</b> <span class="do">Replace Planner.by_graph</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="planner.py: Replace Planner.by_graph"><code data-code>    <span class="tk-k">def</span> by_graph(self, select, source, node, tree):
+        <span class="tk-s">"""A walk through a graph, if this is cheaper than sorting."""</span>
+        table = self.catalog.table(source.table)
+        conditions = split_and(select.where)
+        rows, _ = table.size()
+        share = max(self.guess.share(conditions), 1 / max(rows, 1))
+        need = select.limit + select.skip
+        width = max(self.settings[<span class="tk-s">"hnsw.ef_search"</span>], need)
+        cost = SEARCH + min(width / share, rows) * HOP + need * FETCH
+        <span class="tk-k">if</span> cost &gt;= node.cost + node.guess * DISTANCE:
+            <span class="tk-k">return</span> <span class="tk-k">None</span>
+        <span class="tk-k">for</span> index <span class="tk-k">in</span> table.indexes:
+            point = index.method == <span class="tk-s">"hnsw"</span> <span class="tk-k">and</span> index.goal(tree)
+            <span class="tk-k">if</span> point:
+                columns = table.columns(source.alias)
+                test = Compiler(columns).condition(
+                    and_all(conditions) <span class="tk-k">or</span> TRUE, <span class="tk-s">"WHERE"</span>)
+                node = price(GraphScan(table, source.alias, index, point,
+                                       width, test), need, cost)
+                <span class="tk-k">return</span> self.filter(node, conditions, need)
+</code></pre></div>
+<h2 id="step-6-how-much-and-how-long"><span class="step">Step 6</span>How much, and how long</h2>
+<p>A program that writes its own queries sometimes writes bad ones. One forgets the condition and wants the whole table. One joins everything with everything. Two settings protect the others:</p>
+<ul><li><code>statement_timeout</code> is the time in milliseconds that a statement may take. PostgreSQL has it, too.</li><li><code>max_rows</code> is the number of rows that a result may have. This one is our own.</li></ul>
+<p>The owner sets them for a user: <code>ALTER USER mira SET max_rows = 100</code>. The user can choose a smaller value, but not a larger one.</p>
+<div class="excerpt"><header><span><b>database.py</b> <span class="do">Replace SETTINGS</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="database.py: Replace SETTINGS"><code data-code>SETTINGS = {<span class="tk-s">"hnsw.ef_search"</span>: 40, <span class="tk-s">"statement_timeout"</span>: 0, <span class="tk-s">"max_rows"</span>: 0}
+</code></pre></div>
+<div class="excerpt"><header><span><b>database.py</b> <span class="do">Replace RANGES</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="database.py: Replace RANGES"><code data-code>RANGES = {<span class="tk-s">"hnsw.ef_search"</span>: (1, 1000),         <span class="tk-c"># 0 below means no limit</span>
+          <span class="tk-s">"statement_timeout"</span>: (0, 2147483647), <span class="tk-s">"max_rows"</span>: (0, 2147483647)}
+</code></pre></div>
+<div class="excerpt"><header><span><b>database.py</b> <span class="do">Replace Database.run_set</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="database.py: Replace Database.run_set"><code data-code>    <span class="tk-k">def</span> run_set(self, statement):
+        name, value = statement.name, statement.value
+        check_setting(name, value)
+        limit = (self.me() <span class="tk-k">or</span> {<span class="tk-s">"limits"</span>: {}})[<span class="tk-s">"limits"</span>].get(name)
+        <span class="tk-k">if</span> limit <span class="tk-k">and</span> <span class="tk-k">not</span> 0 &lt; value &lt;= limit:
+            <span class="tk-k">raise</span> DatabaseError(<span class="tk-s">"42501"</span>, <span class="tk-s">f'</span><span class="tk-s">"</span>{name}<span class="tk-s">" can only be between 1 and </span><span class="tk-s">'</span>
+                                <span class="tk-s">f"</span>{limit}<span class="tk-s"> for you</span><span class="tk-s">"</span>)
+        self.settings[name] = value
+        <span class="tk-k">return</span> Result(<span class="tk-s">"SET"</span>)
+
+    <span class="tk-k">def</span> run_alteruser(self, statement):
+        name, value = statement.change.name, statement.change.value
+        check_setting(name, value)
+        limits = self.catalog.user(statement.name)[<span class="tk-s">"limits"</span>]
+        self.catalog.change_user(statement.name,
+                                 limits=limits | {name: value})
+        <span class="tk-k">return</span> Result(<span class="tk-s">"ALTER ROLE"</span>)
+</code></pre></div>
+<div class="excerpt"><header><span><b>database.py</b> <span class="do">Add to the end</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="database.py: Add to the end"><code data-code><span class="tk-k">def</span> check_setting(name, value):
+    <span class="tk-k">if</span> name <span class="tk-k">not</span> <span class="tk-k">in</span> SETTINGS:
+        <span class="tk-k">raise</span> DatabaseError(<span class="tk-s">"42704"</span>, <span class="tk-s">"unrecognized configuration "</span>
+                            <span class="tk-s">f'</span><span class="tk-s">parameter "</span>{name}<span class="tk-s">"</span><span class="tk-s">'</span>)
+    low, high = RANGES[name]
+    <span class="tk-k">if</span> <span class="tk-k">not</span> low &lt;= value &lt;= high:
+        <span class="tk-k">raise</span> DatabaseError(
+            <span class="tk-s">"22023"</span>, <span class="tk-s">f"</span>{value}<span class="tk-s"> is outside the valid range for parameter </span><span class="tk-s">"</span>
+            <span class="tk-s">f'</span><span class="tk-s">"</span>{name}<span class="tk-s">" (</span>{low}<span class="tk-s"> .. </span>{high}<span class="tk-s">)</span><span class="tk-s">'</span>)
+</code></pre></div>
+<p>To stop at the right time, somebody has to look at the clock. All rows of a plan come from its lowest steps, one by one. That is a good place:</p>
+<div class="excerpt"><header><span><b>nodes.py</b> <span class="do">Replace attach</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="nodes.py: Replace attach"><code data-code><span class="tk-k">def</span> attach(node, transaction):
+    <span class="tk-s">"""Tell every step for whom it works."""</span>
+    <span class="tk-k">if</span> transaction.level == <span class="tk-s">"serializable"</span>:
+        transaction.reads += questions(node)
+    steps = [node]
+    <span class="tk-k">for</span> step <span class="tk-k">in</span> steps:
+        step.transaction = transaction
+        below = [child <span class="tk-k">for</span> child <span class="tk-k">in</span> (step.source, step.right) <span class="tk-k">if</span> child]
+        <span class="tk-k">if</span> transaction.deadline <span class="tk-k">and</span> <span class="tk-k">not</span> below:
+            watch(step)
+        steps += below
+
+
+<span class="tk-k">def</span> watch(node):
+    <span class="tk-s">"""Look at the clock before each row."""</span>
+    plain = node.rows
+
+    <span class="tk-k">def</span> rows():
+        <span class="tk-k">for</span> row <span class="tk-k">in</span> plain():
+            node.transaction.check_time()
+            <span class="tk-k">yield</span> row
+    node.rows = rows
+</code></pre></div>
+<div class="excerpt"><header><span><b>transactions.py</b> <span class="do">Add to the class Transaction</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="transactions.py: Add to the class Transaction"><span class="ctx">class Transaction:
+    ...
+</span><code data-code>    <span class="tk-k">def</span> check_time(self):
+        <span class="tk-k">if</span> self.deadline <span class="tk-k">and</span> time.monotonic() &gt; self.deadline:
+            <span class="tk-k">raise</span> DatabaseError(<span class="tk-s">"57014"</span>, <span class="tk-s">"canceling statement due to "</span>
+                                <span class="tk-s">"statement timeout"</span>)
+</code></pre></div>
+<div class="excerpt"><header><span><b>transactions.py</b> <span class="do">Add to the imports</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="transactions.py: Add to the imports"><code data-code><span class="tk-k">import</span> time
+</code></pre></div>
+<p>A statement can also wait for somebody else, as in chapter 11. It must not oversleep:</p>
+<div class="excerpt"><header><span><b>transactions.py</b> <span class="do">Replace Transactions.wait_for</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="transactions.py: Replace Transactions.wait_for"><code data-code>    <span class="tk-k">def</span> wait_for(self, number, me):
+        <span class="tk-s">"""Sleep until this transaction has ended."""</span>
+        me.mark()                  <span class="tk-c"># so that others can see me, too</span>
+        other = ahead = self.running[number]
+        <span class="tk-k">while</span> ahead:
+            <span class="tk-k">if</span> ahead <span class="tk-k">is</span> me:
+                <span class="tk-k">raise</span> DatabaseError(<span class="tk-s">"40P01"</span>, <span class="tk-s">"deadlock detected"</span>)
+            ahead = ahead.waits_for
+        me.waits_for = other
+        <span class="tk-k">try</span>:
+            <span class="tk-k">while</span> number <span class="tk-k">in</span> self.running:
+                me.check_time()
+                self.ended.wait(max(me.deadline - time.monotonic(), 0) + 0.001
+                                <span class="tk-k">if</span> me.deadline <span class="tk-k">else</span> <span class="tk-k">None</span>)
+        <span class="tk-k">finally</span>:
+            me.waits_for = <span class="tk-k">None</span>
+</code></pre></div>
+<div class="excerpt"><header><span><b>database.py</b> <span class="do">Replace Database.run_select</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="database.py: Replace Database.run_select"><code data-code>    <span class="tk-k">def</span> run_select(self, select):
+        node, header = self.plan(select)
+        most = self.settings[<span class="tk-s">"max_rows"</span>]
+        rows = list(islice(node.rows(), most + 1) <span class="tk-k">if</span> most <span class="tk-k">else</span> node.rows())
+        <span class="tk-k">if</span> most <span class="tk-k">and</span> len(rows) &gt; most:
+            <span class="tk-k">raise</span> DatabaseError(<span class="tk-s">"54000"</span>, <span class="tk-s">f"</span><span class="tk-s">the result has more than </span>{most}<span class="tk-s"> </span><span class="tk-s">"</span>
+                                <span class="tk-s">"rows. Add a condition or a LIMIT"</span>)
+        <span class="tk-k">return</span> Result(<span class="tk-s">f"</span><span class="tk-s">SELECT </span>{len(rows)}<span class="tk-s">"</span>, header, rows)
+</code></pre></div>
+<div class="excerpt"><header><span><b>database.py</b> <span class="do">Add to the imports</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="database.py: Add to the imports"><code data-code><span class="tk-k">from</span> itertools <span class="tk-k">import</span> islice
+</code></pre></div>
+<p>Why an error, and not just the first hundred rows? A program that gets a hundred rows believes that these are all. An error tells it what to do.</p>
+<p>At last, the commands that change the catalog join the list of those that stand alone:</p>
+<div class="excerpt"><header><span><b>database.py</b> <span class="do">Replace ALONE</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="database.py: Replace ALONE"><code data-code>ALONE = {<span class="tk-s">"createtable"</span>: <span class="tk-s">"CREATE TABLE"</span>, <span class="tk-s">"createindex"</span>: <span class="tk-s">"CREATE INDEX"</span>,
+         <span class="tk-s">"droptable"</span>: <span class="tk-s">"DROP TABLE"</span>, <span class="tk-s">"dropindex"</span>: <span class="tk-s">"DROP INDEX"</span>,
+         <span class="tk-s">"vacuum"</span>: <span class="tk-s">"VACUUM"</span>, <span class="tk-s">"createuser"</span>: <span class="tk-s">"CREATE USER"</span>,
+         <span class="tk-s">"dropuser"</span>: <span class="tk-s">"DROP USER"</span>, <span class="tk-s">"alteruser"</span>: <span class="tk-s">"ALTER USER"</span>,
+         <span class="tk-s">"grant"</span>: <span class="tk-s">"GRANT"</span>, <span class="tk-s">"createpolicy"</span>: <span class="tk-s">"CREATE POLICY"</span>,
+         <span class="tk-s">"droppolicy"</span>: <span class="tk-s">"DROP POLICY"</span>}
+</code></pre></div>
+<h2 id="see-it-work">See it work</h2>
+<p>Create a small table with bookings. The texts in <code>wish</code> are what customers wrote when they ordered.</p>
+<div class="excerpt is-plain"><pre tabindex="0" role="region" aria-label="Terminal"><code data-code>nightowl=&gt; CREATE TABLE bookings (id integer PRIMARY KEY, customer text, wish text, meaning vector(64));
+CREATE TABLE
+nightowl=&gt; INSERT INTO bookings (id, customer, wish) VALUES (1, 'mira', 'A seat at the aisle, please. I like to leave early.'), (2, 'ben', 'A seat near the door, please. My knee was operated on.'), (3, 'eve', 'Is there a place for my wheelchair?'), (4, 'mira', 'We celebrate the birthday of my sister.'), (5, 'ben', 'No strobe lights, please. I have epilepsy.'), (6, 'mira', 'I am allergic to nuts. What is in the snacks?');
+INSERT 0 6
+nightowl=&gt; UPDATE bookings SET meaning = embed(wish);
+UPDATE 6
+</code></pre></div>
+<p>This is the question that went wrong at the beginning:</p>
+<div class="excerpt is-plain"><pre tabindex="0" role="region" aria-label="Terminal"><code data-code>nightowl=&gt; SELECT customer, wish FROM bookings ORDER BY meaning &lt;=&gt; embed('illness and health problems') LIMIT 3;
+ customer |                     wish
+----------+-----------------------------------------------
+ mira     | I am allergic to nuts. What is in the snacks?
+ ben      | No strobe lights, please. I have epilepsy.
+ eve      | Is there a place for my wheelchair?
+(3 rows)
+</code></pre></div>
+<p>Now create the users. The first one is you, the owner. Use better passwords than these.</p>
+<div class="excerpt is-plain"><pre tabindex="0" role="region" aria-label="Terminal"><code data-code>nightowl=&gt; CREATE USER nightowl PASSWORD 'round stone';
+CREATE ROLE
+nightowl=&gt; CREATE USER mira PASSWORD 'blue door';
+CREATE ROLE
+nightowl=&gt; GRANT SELECT ON bookings TO mira;
+GRANT
+nightowl=&gt; CREATE POLICY own ON bookings USING (customer = current_user);
+CREATE POLICY
+nightowl=&gt; ALTER USER mira SET max_rows = 100;
+ALTER ROLE
+nightowl=&gt; ALTER USER mira SET statement_timeout = 2000;
+ALTER ROLE
+</code></pre></div>
+<p>Open a second terminal and log in as Mira, with <code>python talk.py --user mira</code> or <code>psql -h localhost -p 5433 -U mira</code>. Either one asks for the password. Then put the same question again:</p>
+<div class="excerpt is-plain"><pre tabindex="0" role="region" aria-label="Terminal"><code data-code>mira=&gt; SELECT customer, wish FROM bookings ORDER BY meaning &lt;=&gt; embed('illness and health problems') LIMIT 3;
+ customer |                        wish
+----------+-----------------------------------------------------
+ mira     | I am allergic to nuts. What is in the snacks?
+ mira     | A seat at the aisle, please. I like to leave early.
+ mira     | We celebrate the birthday of my sister.
+(3 rows)
+
+mira=&gt; SELECT count(*) FROM bookings;
+ count
+-------
+     3
+(1 row)
+</code></pre></div>
+<p>The query is the same, letter for letter. The assistant can ask what it wants, and there are three bookings in this world. Try to get around it:</p>
+<div class="excerpt is-plain"><pre tabindex="0" role="region" aria-label="Terminal"><code data-code>mira=&gt; SELECT id, customer FROM bookings WHERE customer = 'ben' OR true;
+ id | customer
+----+----------
+  1 | mira
+  4 | mira
+  6 | mira
+(3 rows)
+
+mira=&gt; SELECT id FROM bookings WHERE id = 5 AND wish::integer = 1;
+ id
+----
+(0 rows)
+
+mira=&gt; DELETE FROM bookings;
+ERROR:  permission denied for table bookings
+mira=&gt; DROP POLICY own ON bookings;
+ERROR:  only the owner of the database may do this
+mira=&gt; SET max_rows = 1000000;
+ERROR:  "max_rows" can only be between 1 and 100 for you
+</code></pre></div>
+<p>The plan shows what the database has made of the first question:</p>
+<div class="excerpt is-plain"><pre tabindex="0" role="region" aria-label="Terminal"><code data-code>mira=&gt; EXPLAIN SELECT id FROM bookings WHERE customer = 'ben' OR true;
+                                            QUERY PLAN
+--------------------------------------------------------------------------------------------------
+ Project
+    -&gt; Filter: bookings.customer = 'mira' AND (customer = 'ben' OR true)  (guess 0 rows, cost 13)
+       -&gt; Table scan on bookings  (guess 12 rows, cost 12)
+(3 rows)
+</code></pre></div>
+<p>And a query that wants too much:</p>
+<div class="excerpt is-plain"><pre tabindex="0" role="region" aria-label="Terminal"><code data-code>mira=&gt; SELECT * FROM generate_series(1, 5000) AS n;
+ERROR:  the result has more than 100 rows. Add a condition or a LIMIT
+mira=&gt; SELECT count(*) FROM generate_series(1, 5000) AS a, generate_series(1, 5000) AS b;
+ERROR:  canceling statement due to statement timeout
+</code></pre></div>
+<div class="excerpt is-plain"><pre tabindex="0" role="region" aria-label="Terminal"><code data-code>python check.py 16
+</code></pre></div>
+<p>If you want to go on without passwords, delete the folder <code>data</code> and start again. There is no other way back in if you forget the password of the owner. That is how it should be.</p>
+<h2 id="common-traps">Common traps</h2>
+<div class="trap"><p><strong>The assistant logs in as the owner.</strong> Then no rule applies, because the owner may see everything. This is the most common mistake, also with PostgreSQL. Give each program its own user, with only the rights that it needs.</p></div>
+<div class="trap"><p><strong>Filtering in the program.</strong> The database returns ten bookings, and the program throws away those of other customers. One forgotten line is enough, and the rows were in the program’s memory and perhaps in its log. Filter where the data is.</p></div>
+<div class="trap"><p><strong><code>current_user</code> for everybody at once.</strong> If all customers come through one shared user, a rule with <code>current_user</code> cannot tell them apart. Then each customer needs an own login, or a program that you trust has to say for whom it asks.</p></div>
+<div class="trap"><p><strong>Thinking that nothing can leak.</strong> <code>EXPLAIN</code> tells Mira roughly how many rows the whole table has. An <code>INSERT</code> with an <code>id</code> that already exists fails, and so she learns that it exists. A clever user can also measure time. If even this is too much, use separate tables.</p></div>
+<h2 id="how-postgresql-does-it">How PostgreSQL does it</h2>
+<ul><li><strong>SCRAM is the same</strong>, and that is why <code>psql</code> can log in. PostgreSQL also normalizes passwords with unusual characters before it uses them. Yours does not, so stay with plain letters, digits and signs.</li><li><strong>Encryption.</strong> PostgreSQL can encrypt the whole connection with TLS. Yours cannot. The password stays secret, but queries and results are readable on the line, and the text of <code>CREATE USER</code> is, too. Your server only listens on your own computer, and it should stay that way.</li><li><strong>Roles.</strong> In PostgreSQL, a role can belong to other roles and inherit their rights, each table has its own owner, and rights exist for single columns, too.</li><li><strong>Policies have to be switched on</strong> with <code>ALTER TABLE … ENABLE ROW LEVEL SECURITY</code>. They can be different for reading and writing. In yours, they apply as soon as they exist, and to everything.</li><li><strong>Which conditions are harmless?</strong> PostgreSQL knows of each function if it could give away a value, and marks the safe ones as <code>LEAKPROOF</code>. Those may run before the rule, for example to use an index. Yours always checks the rule first when it filters rows.</li><li><strong>Filtered search.</strong> pgvector filters after the walk. Since version 0.8 it can continue the walk if too few rows are left, but you have to switch this on with <code>hnsw.iterative_scan</code>.</li><li><strong><code>statement_timeout</code></strong> also counts the time before a statement gets its turn. Yours starts to count when the statement starts. PostgreSQL has no <code>max_rows</code>. There, the program puts a <code>LIMIT</code> around the query or fetches the result in portions.</li></ul>
+<h2 id="say-it-out-loud">Say it out loud</h2>
+<div class="qa"><div class="row"><span class="lab">IN:</span><span class="q">We let an AI agent write SQL against our production database. How do you keep it from showing one customer the data of another?</span></div><div class="row"><span class="lab">OUT:</span><div class="a">I would not rely on the prompt, because a model can be talked out of its instructions. The database has to enforce it. The agent gets its own login with read access to a few tables only, and row-level security ties each query to the customer for whom it runs. It never connects as the owner, because the owner is exempt from the rules. I would add a statement timeout and a limit on rows, and let it read from a replica, so that a bad query does not slow down the shop. For vector search I would check that the filter is applied inside the database, and that enough results are left after it.</div></div></div>
+<h2 id="test-yourself">Test yourself</h2>
+<details><summary>Somebody steals the file with the users. What can they do with it?</summary>
+<p>They do not have the passwords, but they can try guesses on their own computer, and each guess takes 4096 rounds. A password like “blue door” would not last long. They could also use the server’s value to pretend to be your server. So the file is worth protecting, and passwords should be long.</p>
+</details>
+<details><summary>Why does the walk through the graph go over nodes that the user may not see?</summary>
+<p>Because the way to a permitted node may lead over forbidden ones. Without them, the graph falls into pieces, and the walk does not find what is in the other pieces. The user does not see anything of the forbidden nodes, except perhaps that the search took a little longer.</p>
+</details>
+<details><summary>A table has one policy, and it is for the user ben. What does mira see, if she has the right to read the table?</summary>
+<p>Nothing. As soon as a table has policies, a row is only visible if one of them allows it, and none of them is for mira.</p>
+</details>
+<div class="done"><p>Does <code>python check.py 16</code> say that all passed? Then this chapter is done. Your progress stays in this browser.</p><button class="btn" type="button" data-finish="16_guard" hidden>Mark as done</button></div>
+</div>
+</article>
+<nav class="pager measure" aria-label="Before and next"><a href="words.html"><small>&larr; Before</small>Words and meaning together</a><a href="prove.html"><small>Next &rarr;</small>Prove it</a></nav>
+<footer class="footer">
+<span>An independent guide, not connected to the PostgreSQL project. For learning, not for real data.</span>
+<span><a href="https://github.com/JeyaVardhan-L/Make-your-own-Database/blob/main/LICENSE">MIT license</a> · <a href="https://github.com/JeyaVardhan-L/Make-your-own-Database/issues">Report a mistake</a></span>
+</footer>
+</main>
+<script src="assets/site.js" defer></script>
+<script src="assets/figures.js" defer></script>
+</body>
+</html>

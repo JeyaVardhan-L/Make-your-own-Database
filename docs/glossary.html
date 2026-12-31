@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Words · Build a database</title>
+<meta name="description" content="The words of this guide, each in a sentence or two, with the chapter that explains it.">
+<link rel="canonical" href="https://jeyavardhan-l.github.io/Make-your-own-Database/glossary.html">
+<meta property="og:title" content="Words · Build a database">
+<meta property="og:description" content="The words of this guide, each in a sentence or two, with the chapter that explains it.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://jeyavardhan-l.github.io/Make-your-own-Database/glossary.html">
+<link rel="icon" href="assets/icon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&amp;family=Source+Serif+4:ital,opsz,wght@0,8..60,400;0,8..60,500;0,8..60,600;1,8..60,400&amp;display=swap">
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to the text</a>
+<header class="topbar">
+<a class="brand" href="index.html">Build a database <span>/ field guide</span></a>
+<nav class="nav" aria-label="Main"><a href="index.html">Guide</a><a href="start.html">Start</a><a href="https://github.com/JeyaVardhan-L/Make-your-own-Database">GitHub</a></nav>
+</header>
+<main class="page" id="main">
+<div class="backbar"><a class="backlink" href="index.html#contents">&larr; Contents</a></div>
+<div class="divider">Words</div>
+<article>
+<header class="chapter-head"><h1>Words</h1><p class="lede">The words of this guide, each in a sentence or two, with the chapter that explains it.</p></header>
+<div class="prose">
+
+<p><strong>ACID.</strong> Four promises about transactions: all or nothing, rules stay true, others do not disturb, and what is confirmed stays. Chapters <a href="transactions.html">9</a>, <a href="log.html">10</a> and <a href="locks.html">11</a>.</p>
+<p><strong>B+tree.</strong> An index that keeps values in order, in a tree of pages. A few steps lead from the top to any value. <a href="btree.html">Chapter 6</a>.</p>
+<p><strong>BM25.</strong> A way to give points to a text for the words that you search for. Rare words count more. <a href="words.html">Chapter 15</a>.</p>
+<p><strong>Buffer pool.</strong> The part of memory that keeps the pages that were used lately. <a href="pool.html">Chapter 3</a>.</p>
+<p><strong>Checkpoint.</strong> The moment when all changed pages are written to their files, so that the log can begin anew. <a href="log.html">Chapter 10</a>.</p>
+<p><strong>Commit.</strong> The end of a transaction that makes its changes count. <a href="transactions.html">Chapter 9</a>.</p>
+<p><strong>Cost.</strong> The planner’s guess of how much work a plan is. It is a number for comparing, and not a time. <a href="plan.html">Chapter 8</a>.</p>
+<p><strong>Deadlock.</strong> Two transactions wait for each other, so neither can go on. <a href="locks.html">Chapter 11</a>.</p>
+<p><strong>Embedding.</strong> A list of numbers that stands for the meaning of a text. <a href="meaning.html">Chapter 13</a>.</p>
+<p><strong>fsync.</strong> The call that waits until the disk really has what was written. <a href="log.html">Chapter 10</a>.</p>
+<p><strong>Group commit.</strong> Several transactions share one fsync. <a href="prove.html">Chapter 17</a>.</p>
+<p><strong>Heap.</strong> The file with the rows of a table, in no special order. <a href="pages.html">Chapter 2</a>.</p>
+<p><strong>HNSW.</strong> A graph with several layers for finding near vectors without comparing all of them. <a href="hnsw.html">Chapter 14</a>.</p>
+<p><strong>Hybrid search.</strong> A search by words and by meaning, merged into one result. <a href="words.html">Chapter 15</a>.</p>
+<p><strong>Index.</strong> An extra structure that finds rows faster than reading all of them. <a href="btree.html">Chapter 6</a>.</p>
+<p><strong>Isolation level.</strong> How much transactions may notice of each other. <a href="locks.html">Chapter 11</a>.</p>
+<p><strong>Join.</strong> Putting the matching rows of two tables together. <a href="join.html">Chapter 7</a>.</p>
+<p><strong>Latency.</strong> How long one request takes. Half of the requests are faster than the p50, and 99 of 100 are faster than the p99. <a href="prove.html">Chapter 17</a>.</p>
+<p><strong>Log.</strong> The file in which every change is written first. After a crash it brings the other files up to date. Also called WAL, for <em>write-ahead log</em>. <a href="log.html">Chapter 10</a>.</p>
+<p><strong>MVCC.</strong> Keeping several versions of a row, so that readers and writers do not get in each other’s way. Chapters <a href="transactions.html">9</a> and <a href="locks.html">11</a>.</p>
+<p><strong>NULL.</strong> The sign for “not known”. It is not equal to anything, not even to itself. <a href="sql.html">Chapter 4</a>.</p>
+<p><strong>Page.</strong> A piece of 8 KB. Files are read and written in pages. <a href="pages.html">Chapter 2</a>.</p>
+<p><strong>Plan.</strong> The steps in which a query is answered. <code>EXPLAIN</code> shows them. Chapters <a href="run.html">5</a> and <a href="plan.html">8</a>.</p>
+<p><strong>Policy.</strong> A condition that is added to every query of a user, so that some rows stay hidden. <a href="guard.html">Chapter 16</a>.</p>
+<p><strong>Protocol.</strong> The agreement about which bytes mean what between client and server. <a href="wire.html">Chapter 1</a>.</p>
+<p><strong>Recall.</strong> The share of the right answers that a search has found. Chapters <a href="hnsw.html">14</a> and <a href="prove.html">17</a>.</p>
+<p><strong>RRF.</strong> A way to merge two rankings that only looks at the places. <a href="words.html">Chapter 15</a>.</p>
+<p><strong>SCRAM.</strong> A login in which the password is never sent. <a href="guard.html">Chapter 16</a>.</p>
+<p><strong>Snapshot.</strong> What had been committed at one moment. A query sees this state and nothing later. Chapters <a href="transactions.html">9</a> and <a href="locks.html">11</a>.</p>
+<p><strong>Transaction.</strong> Several changes that count together or not at all. <a href="transactions.html">Chapter 9</a>.</p>
+<p><strong>Vacuum.</strong> Cleaning up versions of rows that nobody can see any more. <a href="vacuum.html">Chapter 12</a>.</p>
+<p><strong>Vector.</strong> A list of numbers. It can be seen as a point or as an arrow. <a href="meaning.html">Chapter 13</a>.</p>
+
+</div>
+</article>
+<nav class="pager measure" aria-label="Before and next"><a href="trouble.html"><small>&larr; Before</small>When something goes wrong</a><a href="index.html"><small>Next &rarr;</small>Contents</a></nav>
+<footer class="footer">
+<span>An independent guide, not connected to the PostgreSQL project. For learning, not for real data.</span>
+<span><a href="https://github.com/JeyaVardhan-L/Make-your-own-Database/blob/main/LICENSE">MIT license</a> · <a href="https://github.com/JeyaVardhan-L/Make-your-own-Database/issues">Report a mistake</a></span>
+</footer>
+</main>
+<script src="assets/site.js" defer></script>
+<script src="assets/figures.js" defer></script>
+</body>
+</html>

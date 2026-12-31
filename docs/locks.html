@@ -1,0 +1,546 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>11. The same seat · Build a database</title>
+<meta name="description" content="Let people wait for each other, notice when they wait in a circle, and offer a level at which nothing can go wrong.">
+<link rel="canonical" href="https://jeyavardhan-l.github.io/Make-your-own-Database/locks.html">
+<meta property="og:title" content="11. The same seat · Build a database">
+<meta property="og:description" content="Let people wait for each other, notice when they wait in a circle, and offer a level at which nothing can go wrong.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://jeyavardhan-l.github.io/Make-your-own-Database/locks.html">
+<link rel="icon" href="assets/icon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&amp;family=Source+Serif+4:ital,opsz,wght@0,8..60,400;0,8..60,500;0,8..60,600;1,8..60,400&amp;display=swap">
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to the text</a>
+<header class="topbar">
+<a class="brand" href="index.html">Build a database <span>/ field guide</span></a>
+<nav class="nav" aria-label="Main"><a href="index.html">Guide</a><a href="start.html">Start</a><a href="https://github.com/JeyaVardhan-L/Make-your-own-Database">GitHub</a></nav>
+</header>
+<main class="page" id="main">
+<div class="backbar"><a class="backlink" href="index.html#contents">&larr; Contents</a></div>
+<div class="divider">11 &middot; The same seat</div>
+<article>
+<header class="chapter-head"><span class="num">CHAPTER 11</span><h1>The same seat</h1><p class="lede">Let people wait for each other, notice when they wait in a circle, and offer a level at which nothing can go wrong.</p></header>
+<div class="prose">
+<details class="jump"><summary>On this page</summary><ol><li><a href="#three-stories">Three stories</a></li><li><a href="#step-1-wait">Step 1: wait</a></li><li><a href="#step-2-look-again">Step 2: look again</a></li><li><a href="#step-3-lock-what-you-have-only-read">Step 3: lock what you have only read</a></li><li><a href="#step-4-serializable">Step 4: serializable</a></li><li><a href="#see-it-work">See it work</a></li><li><a href="#common-traps">Common traps</a></li><li><a href="#how-postgresql-does-it">How PostgreSQL does it</a></li><li><a href="#say-it-out-loud">Say it out loud</a></li><li><a href="#test-yourself">Test yourself</a></li></ol></details>
+<p>Rain Trio sells numbered seats now. At eight in the morning, Ana and Bo both click on seat A12. The program looks at the seat for each of them, finds it free, and writes the name of the buyer. Both get a ticket for A12.</p>
+<p>Neither of the two programs made an obvious mistake. Each looked first and wrote afterwards. But both looked before either had written.</p>
+<p>So far, your database has only one answer when two transactions want the same row: an error. In this chapter it learns to wait. Then you will see which problems waiting solves, and which it does not.</p>
+<h2 id="three-stories">Three stories</h2>
+<figure class="fig" id="duet"><span class="fig-label">FIG_022</span><div class="fig-body" data-fig="duet"><noscript>This figure needs JavaScript.</noscript></div><figcaption><b>Two at the same time</b> Go through three encounters, one statement at a time.</figcaption></figure>
+<p><strong>The same seat.</strong> Bo’s update meets a row that Ana has changed and not committed yet. Nobody can know if Ana’s change will count. So Bo waits until Ana is finished, and then looks at the row again.</p>
+<p><strong>A deadlock.</strong> Ana has changed row 1 and wants row 2. Bo has changed row 2 and wants row 1. Each waits for the other, forever. Somebody has to notice this and send one of them away.</p>
+<p><strong>The empty door.</strong> Somebody must be at the door during a concert. Kim and Lee are both on duty, and both want to go home. Each checks that the other is still there and signs off. They changed different rows, so nobody waited, and now the door is empty. This is called <em>write skew</em>, and no waiting for rows can prevent it.</p>
+<h2 id="step-1-wait"><span class="step">Step 1</span>Wait</h2>
+<p>A transaction that meets a change of somebody else sleeps until the other one has ended. Python has a tool for this, the <code>Condition</code>. Its method <code>wait</code> gives the lock away, so that others can work, and takes it again when somebody calls <code>notify_all</code>.</p>
+<div class="excerpt"><header><span><b>transactions.py</b> <span class="do">Replace Transactions</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="transactions.py: Replace Transactions"><code data-code><span class="tk-k">class</span> Transactions:
+    <span class="tk-s">"""Who is still at work, who has committed, and who waits for whom."""</span>
+
+    <span class="tk-k">def</span> __init__(self, pool, lock):
+        self.file = pool.open(<span class="tk-s">"transactions.db"</span>)
+        self.next = max(self.file.count * ROOM, 1)
+        self.running = {}          <span class="tk-c"># number -&gt; Transaction</span>
+        self.ended = Condition(lock)
+        self.locks = {}            <span class="tk-c"># (table, place) -&gt; Transaction</span>
+        self.active = set()        <span class="tk-c"># everybody with a snapshot</span>
+        self.recent = []           <span class="tk-c"># who committed lately, and what changed</span>
+
+    <span class="tk-k">def</span> new_number(self, transaction):
+        number, self.next = self.next, self.next + 1
+        <span class="tk-k">if</span> number // ROOM == self.file.count:
+            self.file.add()
+        self.running[number] = transaction
+        <span class="tk-k">return</span> number
+
+    <span class="tk-k">def</span> committed(self, number):
+        page, at = divmod(number, ROOM)
+        <span class="tk-k">return</span> self.file.read(page).data[START + at] == 1
+
+    <span class="tk-k">def</span> commit(self, transaction):
+        <span class="tk-k">try</span>:
+            <span class="tk-k">if</span> transaction.number:
+                self.check_reads(transaction)
+                n, at = divmod(transaction.number, ROOM)
+                <span class="tk-k">with</span> self.file.change(n) <span class="tk-k">as</span> page:
+                    page.data[START + at] = 1
+                self.recent.append((transaction.number, transaction.writes))
+            self.file.pool.save()  <span class="tk-c"># rule 2: only now is it a promise</span>
+        <span class="tk-k">finally</span>:
+            self.end(transaction)
+
+    <span class="tk-k">def</span> end(self, transaction):
+        <span class="tk-s">"""Without a commit before it, this is a rollback."""</span>
+        self.running.pop(transaction.number, <span class="tk-k">None</span>)
+        self.active.discard(transaction)
+        <span class="tk-k">for</span> key <span class="tk-k">in</span> transaction.locks:
+            self.locks.pop(key, <span class="tk-k">None</span>)
+        transaction.locks.clear()
+        self.forget()
+        self.ended.notify_all()
+
+    <span class="tk-k">def</span> counts(self, number, me):
+        <span class="tk-s">"""Does this transaction's work count? Mine does."""</span>
+        <span class="tk-k">if</span> number == 0:
+            <span class="tk-k">return</span> <span class="tk-k">False</span>           <span class="tk-c"># nobody</span>
+        <span class="tk-k">if</span> number == me.number:
+            <span class="tk-k">return</span> <span class="tk-k">True</span>
+        <span class="tk-k">if</span> number <span class="tk-k">in</span> self.running:
+            self.wait_for(number, me)
+            <span class="tk-k">raise</span> Waited
+        <span class="tk-k">return</span> self.committed(number)
+
+    <span class="tk-k">def</span> wait_for(self, number, me):
+        <span class="tk-s">"""Sleep until this transaction has ended."""</span>
+        me.mark()                  <span class="tk-c"># so that others can see me, too</span>
+        other = ahead = self.running[number]
+        <span class="tk-k">while</span> ahead:
+            <span class="tk-k">if</span> ahead <span class="tk-k">is</span> me:
+                <span class="tk-k">raise</span> DatabaseError(<span class="tk-s">"40P01"</span>, <span class="tk-s">"deadlock detected"</span>)
+            ahead = ahead.waits_for
+        me.waits_for = other
+        <span class="tk-k">try</span>:
+            <span class="tk-k">while</span> number <span class="tk-k">in</span> self.running:
+                self.ended.wait()
+        <span class="tk-k">finally</span>:
+            me.waits_for = <span class="tk-k">None</span>
+
+    <span class="tk-k">def</span> wait_for_all(self):
+        <span class="tk-k">while</span> self.running:
+            self.ended.wait()
+
+
+<span class="tk-k">class</span> Waited(Exception):
+    <span class="tk-s">"""Somebody was in the way, and now they have ended. Look again."""</span>
+</code></pre></div>
+<div class="excerpt"><header><span><b>transactions.py</b> <span class="do">Add to the imports</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="transactions.py: Add to the imports"><code data-code><span class="tk-k">from</span> threading <span class="tk-k">import</span> Condition
+</code></pre></div>
+<p>The deadlock check is the loop in <code>wait_for</code>. Before Bo starts to wait for Ana, he asks: for whom is Ana waiting? And for whom is that person waiting? If this chain leads back to Bo, he must not wait. He gets an error, his transaction is over, and the others can go on.</p>
+<figure class="fig" id="circle"><span class="fig-label">FIG_023</span><div class="fig-body" data-fig="circle"><noscript>This figure needs JavaScript.</noscript></div><figcaption><b>Who waits for whom</b> Let transactions wait for each other, until somebody would close the circle.</figcaption></figure>
+<p>Why does <code>counts</code> raise <code>Waited</code> instead of simply going on? Because time has passed. While we slept, others have changed the tables. Whatever we had read before may be wrong now. So everybody who calls <code>counts</code> has to start their check from the beginning.</p>
+<div class="excerpt"><header><span><b>transactions.py</b> <span class="do">Replace Transaction.__init__</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="transactions.py: Replace Transaction.__init__"><code data-code>    <span class="tk-k">def</span> __init__(self, manager):
+        self.manager = manager
+        self.number = 0            <span class="tk-c"># until the first change</span>
+        self.block = <span class="tk-k">False</span>         <span class="tk-c"># started with BEGIN</span>
+        self.failed = <span class="tk-k">False</span>
+        self.level = <span class="tk-s">"read committed"</span>
+        self.snapshot = <span class="tk-k">None</span>
+        self.waits_for = <span class="tk-k">None</span>
+        self.locks = []            <span class="tk-c"># rows that nobody else may change</span>
+        self.reads, self.writes = [], []           <span class="tk-c"># see step 4</span>
+</code></pre></div>
+<div class="excerpt"><header><span><b>transactions.py</b> <span class="do">Replace Transaction.look</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="transactions.py: Replace Transaction.look"><code data-code>    <span class="tk-k">def</span> look(self):
+        <span class="tk-s">"""Before every statement: take a snapshot, if it is time."""</span>
+        <span class="tk-k">if</span> self.snapshot <span class="tk-k">is</span> <span class="tk-k">None</span> <span class="tk-k">or</span> self.level == <span class="tk-s">"read committed"</span>:
+            self.snapshot = Snapshot(self)
+            self.manager.active.add(self)
+</code></pre></div>
+<h2 id="step-2-look-again"><span class="step">Step 2</span>Look again</h2>
+<p>After waiting, Bo looks at the row again. There are four possibilities:</p>
+<ul><li><strong>Ana rolled back.</strong> The old version is still the current one, and Bo can change it.</li><li><strong>Ana committed, and Bo is at READ COMMITTED.</strong> Bo goes on with the newest version. But first he checks his condition again, because the row may not fit any more.</li><li><strong>Ana committed a deletion.</strong> There is no row left, and Bo skips it.</li><li><strong>Ana committed, and Bo has an older snapshot that he must keep.</strong> Then he gets the error 40001 from chapter 9.</li></ul>
+<p>To find the newest version, follow the pointer that every old version carries.</p>
+<div class="excerpt"><header><span><b>table.py</b> <span class="do">Add to the class Table</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="table.py: Add to the class Table"><span class="ctx">class Table:
+    ...
+</span><code data-code>    <span class="tk-k">def</span> claim(self, place, transaction):
+        <span class="tk-s">"""Wait until nobody else is changing this row. Gives the place
+        of the newest version, or None if there is none any more."""</span>
+        manager = transaction.manager
+        <span class="tk-k">while</span> <span class="tk-k">True</span>:
+            _, removed_by, *newer = VERSION.unpack_from(
+                self.heap.read(place))
+            holder = manager.locks.get((self.number, place), transaction)
+            <span class="tk-k">if</span> holder <span class="tk-k">is</span> <span class="tk-k">not</span> transaction:
+                manager.wait_for(holder.number, transaction)
+            <span class="tk-k">elif</span> removed_by <span class="tk-k">in</span> manager.running <span class="tk-k">and</span> (
+                    removed_by != transaction.number):
+                manager.wait_for(removed_by, transaction)
+            <span class="tk-k">elif</span> <span class="tk-k">not</span> manager.counts(removed_by, transaction):
+                <span class="tk-k">return</span> place
+            <span class="tk-k">elif</span> removed_by == transaction.number:
+                <span class="tk-k">return</span> <span class="tk-k">None</span>
+            <span class="tk-k">elif</span> transaction.level != <span class="tk-s">"read committed"</span>:
+                <span class="tk-k">raise</span> DatabaseError(<span class="tk-s">"40001"</span>, <span class="tk-s">"could not serialize access "</span>
+                                    <span class="tk-s">"due to concurrent update"</span>)
+            <span class="tk-k">elif</span> tuple(newer) == NOWHERE:
+                <span class="tk-k">return</span> <span class="tk-k">None</span>
+            <span class="tk-k">else</span>:
+                place = tuple(newer)
+
+    <span class="tk-k">def</span> claimed(self, rows, test, transaction):
+        <span class="tk-s">"""The newest versions of these rows, if they still fit."""</span>
+        <span class="tk-k">for</span> row <span class="tk-k">in</span> rows:
+            old = row[len(self.fields)]
+            place = self.claim(old, transaction)
+            <span class="tk-k">if</span> place <span class="tk-k">and</span> place != old:
+                row = self.row(place, self.heap.read(place))
+            <span class="tk-k">if</span> place <span class="tk-k">and</span> (place == old <span class="tk-k">or</span> test(row) <span class="tk-k">is</span> <span class="tk-k">True</span>):
+                <span class="tk-k">yield</span> row
+</code></pre></div>
+<div class="excerpt"><header><span><b>table.py</b> <span class="do">Replace Table.insert</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="table.py: Replace Table.insert"><code data-code>    <span class="tk-k">def</span> insert(self, row, transaction):
+        self.check(row)
+        <span class="tk-k">while</span> <span class="tk-k">True</span>:
+            <span class="tk-k">try</span>:
+                <span class="tk-k">for</span> index <span class="tk-k">in</span> self.indexes:
+                    index.check(row, transaction)
+                <span class="tk-k">break</span>
+            <span class="tk-k">except</span> Waited:         <span class="tk-c"># then check all of them again</span>
+                <span class="tk-k">pass</span>
+        header = VERSION.pack(transaction.mark(), 0, *NOWHERE)
+        record = header + self.layout.encode(row)
+        place = self.heap.insert(record)
+        <span class="tk-k">for</span> index <span class="tk-k">in</span> self.indexes:
+            index.insert(row, place)
+        transaction.writes.append((self, self.row(place, record)))
+        <span class="tk-k">return</span> place
+</code></pre></div>
+<div class="excerpt"><header><span><b>table.py</b> <span class="do">Replace Table.delete</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="table.py: Replace Table.delete"><code data-code>    <span class="tk-k">def</span> delete(self, place, transaction, newer=NOWHERE):
+        <span class="tk-s">"""Write down who removed a version. It stays where it is."""</span>
+        record = self.heap.read(place)
+        made_by, *_ = VERSION.unpack_from(record)
+        self.heap.overwrite(place, VERSION.pack(
+            made_by, transaction.mark(), *newer))
+        <span class="tk-k">if</span> newer == NOWHERE:       <span class="tk-c"># note it once</span>
+            transaction.writes.append((self, self.row(place, record)))
+</code></pre></div>
+<div class="excerpt"><header><span><b>table.py</b> <span class="do">Add to the imports</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="table.py: Add to the imports"><code data-code><span class="tk-k">from</span> transactions <span class="tk-k">import</span> Waited
+</code></pre></div>
+<p>Both now note what they did in <code>transaction.writes</code>. Step 4 will need these notes. <code>update</code> does not have to look for conflicts any more, because <code>claim</code> has done that:</p>
+<div class="excerpt"><header><span><b>table.py</b> <span class="do">Replace Table.update</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="table.py: Replace Table.update"><code data-code>    <span class="tk-k">def</span> update(self, place, row, transaction):
+        <span class="tk-s">"""Remove the old version, add a new one, and connect them."""</span>
+        self.delete(place, transaction)
+        newer = self.insert(row, transaction)
+        self.delete(place, transaction, newer)
+</code></pre></div>
+<p><code>UPDATE</code> and <code>DELETE</code> now claim each row before they touch it:</p>
+<div class="excerpt"><header><span><b>database.py</b> <span class="do">Replace Database.run_update</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="database.py: Replace Database.run_update"><code data-code>    <span class="tk-k">def</span> run_update(self, statement):
+        table = self.catalog.table(statement.source.table)
+        names = [name <span class="tk-k">for</span> name, _ <span class="tk-k">in</span> statement.changes]
+        must_have(table, names)
+        <span class="tk-k">if</span> len(set(names)) &lt; len(names):
+            <span class="tk-k">raise</span> DatabaseError(<span class="tk-s">"42601"</span>, <span class="tk-s">"multiple assignments to same column"</span>)
+        node, test = self.targets(statement)
+        compiler, new = Compiler(node.columns), dict(statement.changes)
+        runs = [assign(compiler, field,
+                       new.get(field.name, Column(field.name))).run
+                <span class="tk-k">for</span> field <span class="tk-k">in</span> table.fields]
+        rows, count = list(node.rows()), 0     <span class="tk-c"># find all of them first</span>
+        <span class="tk-k">for</span> row <span class="tk-k">in</span> table.claimed(rows, test, self.transaction):
+            table.update(row[len(table.fields)],
+                         tuple([run(row) <span class="tk-k">for</span> run <span class="tk-k">in</span> runs]), self.transaction)
+            count += 1
+        <span class="tk-k">return</span> Result(<span class="tk-s">f"</span><span class="tk-s">UPDATE </span>{count}<span class="tk-s">"</span>)
+</code></pre></div>
+<div class="excerpt"><header><span><b>database.py</b> <span class="do">Replace Database.run_delete</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="database.py: Replace Database.run_delete"><code data-code>    <span class="tk-k">def</span> run_delete(self, statement):
+        table = self.catalog.table(statement.source.table)
+        node, test = self.targets(statement)
+        rows, count = list(node.rows()), 0
+        <span class="tk-k">for</span> row <span class="tk-k">in</span> table.claimed(rows, test, self.transaction):
+            table.delete(row[len(table.fields)], self.transaction)
+            count += 1
+        <span class="tk-k">return</span> Result(<span class="tk-s">f"</span><span class="tk-s">DELETE </span>{count}<span class="tk-s">"</span>)
+</code></pre></div>
+<div class="excerpt"><header><span><b>database.py</b> <span class="do">Replace Database.targets</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="database.py: Replace Database.targets"><code data-code>    <span class="tk-k">def</span> targets(self, statement):
+        <span class="tk-s">"""The plan that finds the rows, and the condition by itself."""</span>
+        node = Planner(self.catalog).targets(statement.source,
+                                             statement.where)
+        attach(node, self.transaction)
+        <span class="tk-k">return</span> node, Compiler(node.columns).condition(
+            statement.where <span class="tk-k">or</span> TRUE, <span class="tk-s">"WHERE"</span>)
+</code></pre></div>
+<div class="excerpt"><header><span><b>database.py</b> <span class="do">Add to the imports</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="database.py: Add to the imports"><code data-code><span class="tk-k">from</span> sql <span class="tk-k">import</span> TRUE
+</code></pre></div>
+<div class="excerpt"><header><span><b>sql.py</b> <span class="do">Add to the end</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="sql.py: Add to the end"><code data-code>TRUE = Constant(<span class="tk-k">True</span>, BOOLEAN)
+</code></pre></div>
+<p>The transactions need the lock of the database, and changes to the catalog can wait now instead of giving up:</p>
+<div class="excerpt"><header><span><b>database.py</b> <span class="do">Replace Database.__init__</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="database.py: Replace Database.__init__"><code data-code>    <span class="tk-k">def</span> __init__(self, folder, pages=1024):
+        self.pool = Pool(folder, pages)
+        check_format(folder)
+        self.catalog = Catalog(self.pool)
+        self.catalog.clean_up()
+        self.lock = threading.RLock()
+        self.transactions = Transactions(self.pool, self.lock)
+        self.transaction = <span class="tk-k">None</span>    <span class="tk-c"># until there is something to do</span>
+</code></pre></div>
+<div class="excerpt"><header><span><b>database.py</b> <span class="do">Replace Database.stand_alone</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="database.py: Replace Database.stand_alone"><code data-code>    <span class="tk-k">def</span> stand_alone(self, name):
+        <span class="tk-s">"""Changes to the catalog do not mix with transactions."""</span>
+        <span class="tk-k">if</span> self.transaction <span class="tk-k">and</span> self.transaction.block:
+            <span class="tk-k">raise</span> DatabaseError(<span class="tk-s">"25001"</span>, <span class="tk-s">f"</span>{name}<span class="tk-s"> cannot run inside a </span><span class="tk-s">"</span>
+                                <span class="tk-s">"transaction block"</span>)
+        self.finish()
+        self.transactions.wait_for_all()
+</code></pre></div>
+<h2 id="step-3-lock-what-you-have-only-read"><span class="step">Step 3</span>Lock what you have only read</h2>
+<p>Now to seat A12. There are two good ways to sell it.</p>
+<p>The first is to put the question into the update:</p>
+<div class="excerpt is-plain"><pre tabindex="0" role="region" aria-label="Terminal"><code data-code>UPDATE seats SET buyer = 'Bo' WHERE id = 'A12' AND buyer IS NULL;
+</code></pre></div>
+<p>Bo waits for Ana, looks at the newest version, checks the condition again, and finds that the seat has a buyer. The answer is <code>UPDATE 0</code>, and the program knows that Bo was too late.</p>
+<p>The second way is for programs that must think between reading and writing. <code>SELECT … FOR UPDATE</code> reads a row and locks it at the same time. Everybody else who wants to change or lock it has to wait.</p>
+<div class="excerpt"><header><span><b>sql.py</b> <span class="do">Replace Select</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="sql.py: Replace Select"><code data-code>@dataclass
+<span class="tk-k">class</span> Select:
+    items: list
+    tables: list
+    where: object = <span class="tk-k">None</span>
+    groups: list = ()
+    having: object = <span class="tk-k">None</span>
+    order: list = ()
+    limit: int = <span class="tk-k">None</span>
+    skip: int = 0                  <span class="tk-c"># OFFSET</span>
+    distinct: bool = <span class="tk-k">False</span>
+    lock: bool = <span class="tk-k">False</span>             <span class="tk-c"># FOR UPDATE</span>
+</code></pre></div>
+<div class="excerpt"><header><span><b>sql.py</b> <span class="do">Replace Parser.parse_select</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="sql.py: Replace Parser.parse_select"><code data-code>    <span class="tk-k">def</span> parse_select(self):
+        distinct = bool(self.accept(<span class="tk-s">"distinct"</span>))
+        select = Select(self.list_of(self.item), [], distinct=distinct)
+        <span class="tk-k">if</span> self.accept(<span class="tk-s">"from"</span>):
+            select.tables = self.tables()
+        <span class="tk-k">if</span> self.accept(<span class="tk-s">"where"</span>):
+            select.where = self.expression()
+        <span class="tk-k">if</span> self.accept(<span class="tk-s">"group"</span>):
+            self.expect(<span class="tk-s">"by"</span>)
+            select.groups = self.list_of(self.expression)
+        <span class="tk-k">if</span> self.accept(<span class="tk-s">"having"</span>):
+            select.having = self.expression()
+        <span class="tk-k">if</span> self.accept(<span class="tk-s">"order"</span>):
+            self.expect(<span class="tk-s">"by"</span>)
+            select.order = self.list_of(self.order)
+        <span class="tk-k">if</span> self.accept(<span class="tk-s">"limit"</span>):
+            select.limit = self.whole_number()
+        <span class="tk-k">if</span> self.accept(<span class="tk-s">"offset"</span>):
+            select.skip = self.whole_number()
+        <span class="tk-k">if</span> self.accept(<span class="tk-s">"for"</span>):
+            self.expect(<span class="tk-s">"update"</span>)
+            select.lock = <span class="tk-k">True</span>
+        <span class="tk-k">return</span> select
+</code></pre></div>
+<div class="excerpt"><header><span><b>nodes.py</b> <span class="do">Add to the end</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="nodes.py: Add to the end"><code data-code><span class="tk-k">class</span> LockRows(Node):
+    <span class="tk-s">"""Nobody else may change these rows until we are done."""</span>
+
+    <span class="tk-k">def</span> __init__(self, source, table, test):
+        self.source, self.columns = source, source.columns
+        self.table, self.test = table, test
+
+    <span class="tk-k">def</span> rows(self):
+        me = self.transaction
+        <span class="tk-k">for</span> row <span class="tk-k">in</span> self.table.claimed(list(self.source.rows()),
+                                      self.test, me):
+            key = self.table.number, row[len(self.table.fields)]
+            <span class="tk-k">if</span> me.manager.locks.get(key) <span class="tk-k">is</span> <span class="tk-k">not</span> me:
+                me.mark()
+                me.manager.locks[key] = me
+                me.locks.append(key)
+            <span class="tk-k">yield</span> row
+</code></pre></div>
+<p>These locks are only in memory. After a crash they are gone, and that is right, because the transactions that held them are gone too.</p>
+<div class="excerpt"><header><span><b>planner.py</b> <span class="do">Replace Planner.select</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="planner.py: Replace Planner.select"><code data-code>    <span class="tk-k">def</span> select(self, select):
+        <span class="tk-s">"""Give the top step and the names and types of the result."""</span>
+        self.all_columns = []
+        node = self.read(select)
+        items = expand(select.items, self.all_columns)
+        order = [entry._replace(tree=self.meant(entry.tree, items))
+                 <span class="tk-k">for</span> entry <span class="tk-k">in</span> select.order]
+        calls = [part <span class="tk-k">for</span> tree <span class="tk-k">in</span> [item.tree <span class="tk-k">for</span> item <span class="tk-k">in</span> items]
+                 + [entry.tree <span class="tk-k">for</span> entry <span class="tk-k">in</span> order] + [select.having]
+                 <span class="tk-k">for</span> part <span class="tk-k">in</span> parts(tree) <span class="tk-k">if</span> is_aggregate(part)]
+        grouped = bool(select.groups <span class="tk-k">or</span> select.having <span class="tk-k">or</span> calls)
+        <span class="tk-k">if</span> select.lock:
+            node = self.locked(select, node, grouped)
+        <span class="tk-k">if</span> grouped:
+            node, replace = self.group(select, node, items, calls)
+            items = [Item(replace(item.tree), item.name) <span class="tk-k">for</span> item <span class="tk-k">in</span> items]
+            order = [entry._replace(tree=replace(entry.tree))
+                     <span class="tk-k">for</span> entry <span class="tk-k">in</span> order]
+        <span class="tk-k">return</span> self.finish(select, node, items, order)
+
+    <span class="tk-k">def</span> locked(self, select, node, grouped):
+        <span class="tk-k">if</span> grouped <span class="tk-k">or</span> select.distinct <span class="tk-k">or</span> len(select.tables) != 1 <span class="tk-k">or</span> (
+                select.tables[0].args <span class="tk-k">is</span> <span class="tk-k">not</span> <span class="tk-k">None</span>):
+            <span class="tk-k">raise</span> DatabaseError(<span class="tk-s">"0A000"</span>, <span class="tk-s">"FOR UPDATE only works for the "</span>
+                                <span class="tk-s">"rows of a single table"</span>)
+        test = Compiler(node.columns).condition(
+            select.where <span class="tk-k">or</span> TRUE, <span class="tk-s">"WHERE"</span>)
+        <span class="tk-k">return</span> LockRows(node, self.catalog.table(select.tables[0].table),
+                        test)
+</code></pre></div>
+<div class="excerpt"><header><span><b>planner.py</b> <span class="do">Add to the imports</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="planner.py: Add to the imports"><code data-code><span class="tk-k">from</span> nodes <span class="tk-k">import</span> LockRows
+<span class="tk-k">from</span> sql <span class="tk-k">import</span> TRUE
+</code></pre></div>
+<h2 id="step-4-serializable"><span class="step">Step 4</span>Serializable</h2>
+<p>Back to the empty door. Kim’s transaction read “how many are on duty?” and wrote her own row. Lee did the same. No row was changed twice. The problem is that each <em>read</em> something that the other <em>changed</em>.</p>
+<p>If one of them had come after the other, all would be well. Lee would have seen that Kim is gone. This is the goal of the third isolation level, <strong>SERIALIZABLE</strong>: the result is always one that could have come from running the transactions one after the other.</p>
+<p>How do you get there? You could really run them one after the other, but then everybody waits. Be optimistic instead. Let them run side by side, and check at the end:</p>
+<div class="trap"><p>At <code>COMMIT</code>: has anybody who committed since my snapshot changed a row that I have read?</p></div>
+<p>If so, the transaction gets an error and starts again. If not, it did all its reading in a world that has not changed since. So it is as if all of it had happened at the moment of the commit.</p>
+<p>For this check, a transaction needs to remember what it has read. A list of rows is not enough. “Nobody else is on duty” is something you learn from rows that are <em>not</em> there. So remember the question itself, which is the table and the condition. Then you can ask of every changed row whether it would have been part of the answer, in its old or in its new version.</p>
+<div class="excerpt"><header><span><b>nodes.py</b> <span class="do">Add to the end</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="nodes.py: Add to the end"><code data-code><span class="tk-k">def</span> questions(node, condition=<span class="tk-k">None</span>):
+    <span class="tk-s">"""What a plan asks: pairs of a table and a condition, or None."""</span>
+    <span class="tk-k">if</span> isinstance(node, (TableScan, IndexScan)):
+        <span class="tk-k">yield</span> node.table, condition
+    <span class="tk-k">if</span> isinstance(node, LookupJoin):
+        <span class="tk-k">yield</span> node.table, <span class="tk-k">None</span>     <span class="tk-c"># a whole table, to be safe</span>
+    condition = node.condition <span class="tk-k">if</span> isinstance(node, Filter) <span class="tk-k">else</span> <span class="tk-k">None</span>
+    <span class="tk-k">for</span> child <span class="tk-k">in</span> (node.source, node.right):
+        <span class="tk-k">if</span> child:
+            <span class="tk-k">yield</span> <span class="tk-k">from</span> questions(child, condition)
+</code></pre></div>
+<div class="excerpt"><header><span><b>nodes.py</b> <span class="do">Replace attach</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="nodes.py: Replace attach"><code data-code><span class="tk-k">def</span> attach(node, transaction):
+    <span class="tk-s">"""Tell every step for whom it works."""</span>
+    <span class="tk-k">if</span> transaction.level == <span class="tk-s">"serializable"</span>:
+        transaction.reads += questions(node)
+    steps = [node]
+    <span class="tk-k">for</span> step <span class="tk-k">in</span> steps:
+        step.transaction = transaction
+        steps += [child <span class="tk-k">for</span> child <span class="tk-k">in</span> (step.source, step.right) <span class="tk-k">if</span> child]
+</code></pre></div>
+<p><code>Table.insert</code> and <code>Table.delete</code> already note every version that they add or remove, in <code>transaction.writes</code>. The check compares the two lists:</p>
+<div class="excerpt"><header><span><b>transactions.py</b> <span class="do">Add to the class Transactions</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="transactions.py: Add to the class Transactions"><span class="ctx">class Transactions:
+    ...
+</span><code data-code>    <span class="tk-k">def</span> check_reads(self, me):
+        <span class="tk-s">"""Did somebody change what I have read?"""</span>
+        <span class="tk-k">for</span> number, writes <span class="tk-k">in</span> self.recent:
+            <span class="tk-k">if</span> me.snapshot.sees(number):
+                <span class="tk-k">continue</span>
+            <span class="tk-k">for</span> table, row <span class="tk-k">in</span> writes:
+                <span class="tk-k">for</span> read, condition <span class="tk-k">in</span> me.reads:
+                    <span class="tk-k">if</span> read <span class="tk-k">is</span> table <span class="tk-k">and</span> (
+                            condition <span class="tk-k">is</span> <span class="tk-k">None</span> <span class="tk-k">or</span> condition(row) <span class="tk-k">is</span> <span class="tk-k">True</span>):
+                        <span class="tk-k">raise</span> DatabaseError(
+                            <span class="tk-s">"40001"</span>, <span class="tk-s">"could not serialize access due to read/"</span>
+                            <span class="tk-s">"write dependencies among transactions"</span>)
+
+    <span class="tk-k">def</span> forget(self):
+        <span class="tk-s">"""Keep only what some serializable transaction may ask for."""</span>
+        watching = [t.snapshot <span class="tk-k">for</span> t <span class="tk-k">in</span> self.active
+                    <span class="tk-k">if</span> t.level == <span class="tk-s">"serializable"</span>]
+        self.recent = [(number, writes) <span class="tk-k">for</span> number, writes <span class="tk-k">in</span> self.recent
+                       <span class="tk-k">if</span> <span class="tk-k">not</span> all(s.sees(number) <span class="tk-k">for</span> s <span class="tk-k">in</span> watching)]
+</code></pre></div>
+<p>A transaction that only reads is never sent away. It sees exactly what was committed at the moment of its snapshot. So it is as if it had run at that moment.</p>
+<div class="excerpt"><header><span><b>sql.py</b> <span class="do">Replace Parser.parse_begin</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="sql.py: Replace Parser.parse_begin"><code data-code>    <span class="tk-k">def</span> parse_begin(self):
+        self.accept(<span class="tk-s">"transaction"</span>, <span class="tk-s">"work"</span>)
+        <span class="tk-k">if</span> <span class="tk-k">not</span> self.accept(<span class="tk-s">"isolation"</span>):
+            <span class="tk-k">return</span> Begin()
+        self.expect(<span class="tk-s">"level"</span>)
+        <span class="tk-k">if</span> self.accept(<span class="tk-s">"serializable"</span>):
+            <span class="tk-k">return</span> Begin(<span class="tk-s">"serializable"</span>)
+        first = self.accept(<span class="tk-s">"read"</span>, <span class="tk-s">"repeatable"</span>) <span class="tk-k">or</span> self.wrong()
+        second = <span class="tk-s">"committed"</span> <span class="tk-k">if</span> first == <span class="tk-s">"read"</span> <span class="tk-k">else</span> <span class="tk-s">"read"</span>
+        self.expect(second)
+        <span class="tk-k">return</span> Begin(<span class="tk-s">f"</span>{first}<span class="tk-s"> </span>{second}<span class="tk-s">"</span>)
+</code></pre></div>
+<p>This is what each level protects you from. The tests of this chapter check every cell.</p>
+<div class="table"><table><thead><tr><th scope="col"><span class=visually-hidden>Number</span></th><th scope="col">READ COMMITTED</th><th scope="col">REPEATABLE READ</th><th scope="col">SERIALIZABLE</th></tr></thead><tbody><tr><td>Seeing changes that were never committed</td><td>safe</td><td>safe</td><td>safe</td></tr><tr><td>Two different answers in one transaction</td><td>possible</td><td>safe</td><td>safe</td></tr><tr><td>Reading, then overwriting somebody’s change</td><td>possible</td><td>error</td><td>error</td></tr><tr><td>The empty door (write skew)</td><td>possible</td><td>possible</td><td>error</td></tr></tbody></table></div>
+<p>“Error” means 40001. The program should then repeat the whole transaction. A program that uses the two higher levels always needs a loop for this.</p>
+<h2 id="see-it-work">See it work</h2>
+<p>Again with two windows. <code>(waits)</code> is not printed by psql. It means that nothing happens until the other window commits.</p>
+<div class="excerpt is-plain"><pre tabindex="0" role="region" aria-label="Terminal"><code data-code>ana=&gt; CREATE TABLE seats (id text PRIMARY KEY, buyer text);
+CREATE TABLE
+ana=&gt; INSERT INTO seats VALUES ('A11', NULL), ('A12', NULL), ('A13', NULL);
+INSERT 0 3
+ana=&gt; BEGIN;
+BEGIN
+ana=*&gt; UPDATE seats SET buyer = 'Ana' WHERE id = 'A12' AND buyer IS NULL;
+UPDATE 1
+bo=&gt; UPDATE seats SET buyer = 'Bo' WHERE id = 'A12' AND buyer IS NULL;
+(waits)
+UPDATE 0
+ana=*&gt; COMMIT;
+COMMIT
+bo=&gt; SELECT * FROM seats WHERE id = 'A12';
+ id  | buyer
+-----+-------
+ A12 | Ana
+(1 row)
+</code></pre></div>
+<p>Bo got the answer <code>UPDATE 0</code> at the moment when Ana committed.</p>
+<p>Now a deadlock:</p>
+<div class="excerpt is-plain"><pre tabindex="0" role="region" aria-label="Terminal"><code data-code>ana=&gt; UPDATE seats SET buyer = NULL;
+UPDATE 3
+ana=&gt; BEGIN;
+BEGIN
+ana=*&gt; UPDATE seats SET buyer = 'Ana' WHERE id = 'A11';
+UPDATE 1
+bo=&gt; BEGIN;
+BEGIN
+bo=*&gt; UPDATE seats SET buyer = 'Bo' WHERE id = 'A13';
+UPDATE 1
+ana=*&gt; UPDATE seats SET buyer = 'Ana' WHERE id = 'A13';
+(waits)
+UPDATE 1
+bo=*&gt; UPDATE seats SET buyer = 'Bo' WHERE id = 'A11';
+ERROR:  deadlock detected
+bo=!&gt; ROLLBACK;
+ROLLBACK
+ana=*&gt; COMMIT;
+COMMIT
+</code></pre></div>
+<p>Bo’s transaction was over at the moment of the error, so Ana could go on at once.</p>
+<p>And the empty door, at the highest level:</p>
+<div class="excerpt is-plain"><pre tabindex="0" role="region" aria-label="Terminal"><code data-code>kim=&gt; CREATE TABLE door (name text PRIMARY KEY, on_duty boolean);
+CREATE TABLE
+kim=&gt; INSERT INTO door VALUES ('Kim', true), ('Lee', true);
+INSERT 0 2
+kim=&gt; BEGIN ISOLATION LEVEL SERIALIZABLE;
+BEGIN
+lee=&gt; BEGIN ISOLATION LEVEL SERIALIZABLE;
+BEGIN
+kim=*&gt; SELECT count(*) FROM door WHERE on_duty;
+ count
+-------
+     2
+(1 row)
+
+lee=*&gt; SELECT count(*) FROM door WHERE on_duty;
+ count
+-------
+     2
+(1 row)
+
+kim=*&gt; UPDATE door SET on_duty = false WHERE name = 'Kim';
+UPDATE 1
+lee=*&gt; UPDATE door SET on_duty = false WHERE name = 'Lee';
+UPDATE 1
+kim=*&gt; COMMIT;
+COMMIT
+lee=*&gt; COMMIT;
+ERROR:  could not serialize access due to read/write dependencies among transactions
+</code></pre></div>
+<p>Try the same with <code>REPEATABLE READ</code>. Both commits succeed, and nobody is at the door.</p>
+<div class="excerpt is-plain"><pre tabindex="0" role="region" aria-label="Terminal"><code data-code>python check.py 11
+</code></pre></div>
+<h2 id="common-traps">Common traps</h2>
+<div class="trap"><p><strong>Changing rows in a different order.</strong> Most deadlocks come from two places in a program that touch the same rows in a different order. If everybody takes seats in the order of their numbers, there is no circle.</p></div>
+<div class="trap"><p><strong>Repeating only the last statement.</strong> After 40001 or 40P01, the whole transaction must be repeated, including everything it read. What it read is exactly what has changed.</p></div>
+<div class="trap"><p><strong>Mixing the levels.</strong> The promise of SERIALIZABLE holds among transactions that all use it. If the door program uses it and a second program does not, the door can still be empty.</p></div>
+<h2 id="how-postgresql-does-it">How PostgreSQL does it</h2>
+<ul><li><strong>Locks in the row.</strong> PostgreSQL keeps row locks in the header of the row, so millions of them need no extra memory. Yours are in a dictionary.</li><li><strong>Late detection.</strong> PostgreSQL waits for one second before it looks for a circle, because the search costs time and most waits are short. Yours always looks at once.</li><li><strong>Fewer false alarms.</strong> At SERIALIZABLE, PostgreSQL uses a method called <em>serializable snapshot isolation</em>. It lets a transaction pass if one other has changed what it read, and only stops it when a dangerous pattern of two such pairs appears. Yours is simpler and sends away some transactions that would have been harmless.</li><li><strong>Its own false alarms.</strong> PostgreSQL remembers rows and pages, or whole tables if there are too many. You remember conditions, which is more precise, and it makes each commit slower when many transactions run side by side.</li><li><strong>Table locks.</strong> <code>CREATE INDEX</code> in PostgreSQL waits only for transactions that change this table. Yours waits for all that change anything.</li></ul>
+<h2 id="say-it-out-loud">Say it out loud</h2>
+<div class="qa"><div class="row"><span class="lab">IN:</span><span class="q">Two transactions run at REPEATABLE READ. Each reads a total, sees that it is above the limit, and takes something away from a different row. Why can the total end up below the limit?</span></div><div class="row"><span class="lab">OUT:</span><div class="a">Each works with its own snapshot, which does not contain the change of the other. They change different rows, so neither has to wait, and there is no conflict to notice. This is write skew. Three things help: SERIALIZABLE, which also checks what was read, a <code>FOR UPDATE</code> lock on the rows that the decision depends on, or storing the total in one row that both must change.</div></div></div>
+<h2 id="test-yourself">Test yourself</h2>
+<details><summary>Bo runs &lt;code&gt;UPDATE seats SET buyer = 'Bo' WHERE id = 'A12'&lt;/code&gt; without &lt;code&gt;buyer IS NULL&lt;/code&gt;. Ana has changed the row and commits. What happens at READ COMMITTED?</summary>
+<p>Bo waits, finds the newest version, and his condition still fits. So his name replaces Ana’s. The database did what it was told, and Ana’s change is lost.</p>
+</details>
+<details><summary>Can a transaction that waits for nobody be part of a deadlock?</summary>
+<p>No. In a circle, everybody waits. That is why it is enough to check at the moment when somebody starts to wait.</p>
+</details>
+<details><summary>Why is a list of the rows that were read not enough for SERIALIZABLE?</summary>
+<p>A new row can change an answer, too. If you counted the orders above 100 euros and somebody adds one, then no row that you have read was changed, but your count is wrong.</p>
+</details>
+<div class="done"><p>Does <code>python check.py 11</code> say that all passed? Then this chapter is done. Your progress stays in this browser.</p><button class="btn" type="button" data-finish="11_locks" hidden>Mark as done</button></div>
+</div>
+</article>
+<nav class="pager measure" aria-label="Before and next"><a href="log.html"><small>&larr; Before</small>Someone pulls the plug</a><a href="vacuum.html"><small>Next &rarr;</small>Old versions pile up</a></nav>
+<footer class="footer">
+<span>An independent guide, not connected to the PostgreSQL project. For learning, not for real data.</span>
+<span><a href="https://github.com/JeyaVardhan-L/Make-your-own-Database/blob/main/LICENSE">MIT license</a> · <a href="https://github.com/JeyaVardhan-L/Make-your-own-Database/issues">Report a mistake</a></span>
+</footer>
+</main>
+<script src="assets/site.js" defer></script>
+<script src="assets/figures.js" defer></script>
+</body>
+</html>

@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>What it cannot do · Build a database</title>
+<meta name="description" content="An honest list of what is missing, and of what nobody has tested.">
+<link rel="canonical" href="https://jeyavardhan-l.github.io/Make-your-own-Database/limits.html">
+<meta property="og:title" content="What it cannot do · Build a database">
+<meta property="og:description" content="An honest list of what is missing, and of what nobody has tested.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://jeyavardhan-l.github.io/Make-your-own-Database/limits.html">
+<link rel="icon" href="assets/icon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&amp;family=Source+Serif+4:ital,opsz,wght@0,8..60,400;0,8..60,500;0,8..60,600;1,8..60,400&amp;display=swap">
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to the text</a>
+<header class="topbar">
+<a class="brand" href="index.html">Build a database <span>/ field guide</span></a>
+<nav class="nav" aria-label="Main"><a href="index.html">Guide</a><a href="start.html">Start</a><a href="https://github.com/JeyaVardhan-L/Make-your-own-Database">GitHub</a></nav>
+</header>
+<main class="page" id="main">
+<div class="backbar"><a class="backlink" href="index.html#contents">&larr; Contents</a></div>
+<div class="divider">What it cannot do</div>
+<article>
+<header class="chapter-head"><h1>What it cannot do</h1><p class="lede">An honest list of what is missing, and of what nobody has tested.</p></header>
+<div class="prose">
+
+<p>You have written a database to understand databases. It keeps its promises in the tests of this guide. It is not meant for real customers, and this page says why.</p>
+<h2 id="do-not-use-it-for-a-real-shop">Do not use it for a real shop</h2>
+<ul><li><strong>It is slow.</strong> In the measurements of <a href="prove.html">chapter 17</a>, PostgreSQL was about 3 to 42 times as fast.</li><li><strong>One at a time.</strong> Only one statement can run at any moment. A long report holds up everybody else. With <code>statement_timeout</code> you can at least limit how long.</li><li><strong>No backups, no copies.</strong> There is no second computer that takes over if the first one breaks. If the disk dies, the data is gone.</li><li><strong>No encryption.</strong> What goes over the line can be read. That is why the server only listens on your own computer.</li><li><strong>It believes its disk.</strong> A checksum protects the log, but not the pages. If a page gets damaged on the disk, you may read nonsense without a warning.</li></ul>
+<h2 id="sql-that-is-missing">SQL that is missing</h2>
+<ul><li>Queries inside queries, <code>WITH</code>, <code>UNION</code>, window functions, <code>CASE</code></li><li><code>RIGHT JOIN</code>, <code>FULL JOIN</code>, and <code>USING</code> in a join</li><li><code>ALTER TABLE</code>, <code>TRUNCATE</code>, <code>DEFAULT</code>, <code>CHECK</code>, foreign keys, views, triggers</li><li><code>INSERT … ON CONFLICT</code> and <code>RETURNING</code></li><li><code>IF EXISTS</code> and <code>IF NOT EXISTS</code></li><li>The types <code>numeric</code>, <code>timestamp</code>, <code>json</code> and arrays. For money, use whole cents</li><li><code>count(DISTINCT x)</code>, <code>SAVEPOINT</code>, <code>COPY</code></li><li>Prepared statements, with values that are sent apart from the query</li></ul>
+<p>The last one matters if you want to connect a program. Most PostgreSQL drivers use prepared statements at least some of the time, and these get an error. <code>psql</code> and <code>talk.py</code> send plain queries, and they work. In <code>psql</code>, commands such as <code>\d</code> do not work, because they ask tables that your database does not have.</p>
+<h2 id="limits-inside">Limits inside</h2>
+<ul><li>A row has to fit into one page of 8 KB.</li><li>Sorting and grouping happen in memory. A result has to fit in there, too.</li><li>Files never get smaller. The room of deleted rows is used again, but not given back.</li><li>While an index is being built, everybody waits.</li><li>The search by words compares whole words. It does not know that “songs” and “song” belong together.</li><li>The word vectors come from a small model for English. In other languages the search by meaning finds little.</li></ul>
+<h2 id="what-was-tested-and-what-was-not">What was tested, and what was not</h2>
+<p>These tests run with every chapter: more than 200 queries whose answers were compared with PostgreSQL 16, a server that is killed at random moments, a simulated disk that forgets what was not forced to it, and three isolation levels with several clients at once.</p>
+<p>These things have <strong>not</strong> been tested:</p>
+<ul><li>A real power cut on a real disk</li><li>More than 20,000 rows in one table</li><li>More than 32 clients at the same time</li><li>Weeks of use without a restart</li><li>An attack by somebody who knows what they are doing</li></ul>
+
+</div>
+</article>
+<nav class="pager measure" aria-label="Before and next"><a href="reference.html"><small>&larr; Before</small>All the SQL it knows</a><a href="trouble.html"><small>Next &rarr;</small>When something goes wrong</a></nav>
+<footer class="footer">
+<span>An independent guide, not connected to the PostgreSQL project. For learning, not for real data.</span>
+<span><a href="https://github.com/JeyaVardhan-L/Make-your-own-Database/blob/main/LICENSE">MIT license</a> · <a href="https://github.com/JeyaVardhan-L/Make-your-own-Database/issues">Report a mistake</a></span>
+</footer>
+</main>
+<script src="assets/site.js" defer></script>
+<script src="assets/figures.js" defer></script>
+</body>
+</html>

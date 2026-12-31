@@ -1,0 +1,50 @@
+name: check
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        python: ["3.12", "3.14"]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: The website and the finished code are up to date
+        run: python site/build.py --check
+      - name: The finished database passes every chapter
+        run: python check.py --server "python finished/main.py"
+      - name: Every printed session and every experiment works
+        run: python -m unittest tests.extra.test_examples tests.extra.test_walkthrough.Walkthrough.test_every_experiment_works_where_it_is_printed
+
+  postgres:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: nightowl
+          POSTGRES_DB: postgres
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports: ["5432:5432"]
+        options: --health-cmd "pg_isready -U nightowl" --health-interval 2s --health-timeout 5s --health-retries 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: The answers are the same as PostgreSQL's
+        run: python -m unittest -v tests.extra.test_real_postgres
+        env:
+          REAL_POSTGRES: "5432"
+          PSQL: psql
+          DATABASE_SERVER: python finished/main.py

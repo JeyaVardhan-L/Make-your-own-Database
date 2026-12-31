@@ -1,0 +1,480 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>13. Search by meaning · Build a database</title>
+<meta name="description" content="Turn texts into points, so that things with a similar meaning are close together, and let SQL find the nearest ones.">
+<link rel="canonical" href="https://jeyavardhan-l.github.io/Make-your-own-Database/meaning.html">
+<meta property="og:title" content="13. Search by meaning · Build a database">
+<meta property="og:description" content="Turn texts into points, so that things with a similar meaning are close together, and let SQL find the nearest ones.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://jeyavardhan-l.github.io/Make-your-own-Database/meaning.html">
+<link rel="icon" href="assets/icon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&amp;family=Source+Serif+4:ital,opsz,wght@0,8..60,400;0,8..60,500;0,8..60,600;1,8..60,400&amp;display=swap">
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to the text</a>
+<header class="topbar">
+<a class="brand" href="index.html">Build a database <span>/ field guide</span></a>
+<nav class="nav" aria-label="Main"><a href="index.html">Guide</a><a href="start.html">Start</a><a href="https://github.com/JeyaVardhan-L/Make-your-own-Database">GitHub</a></nav>
+</header>
+<main class="page" id="main">
+<div class="backbar"><a class="backlink" href="index.html#contents">&larr; Contents</a></div>
+<div class="divider">13 &middot; Search by meaning</div>
+<article>
+<header class="chapter-head"><span class="num">CHAPTER 13</span><h1>Search by meaning</h1><p class="lede">Turn texts into points, so that things with a similar meaning are close together, and let SQL find the nearest ones.</p></header>
+<div class="prose">
+<details class="jump"><summary>On this page</summary><ol><li><a href="#words-as-points">Words as points</a></li><li><a href="#step-1-a-type-for-vectors">Step 1: a type for vectors</a></li><li><a href="#step-2-how-far-is-it">Step 2: how far is it?</a></li><li><a href="#step-3-from-text-to-vector">Step 3: from text to vector</a></li><li><a href="#see-it-work">See it work</a></li><li><a href="#common-traps">Common traps</a></li><li><a href="#how-postgresql-does-it">How PostgreSQL does it</a></li><li><a href="#say-it-out-loud">Say it out loud</a></li><li><a href="#test-yourself">Test yourself</a></li></ol></details>
+<p>Nightowl has grown to two hundred events, and each has a short description. On Sunday afternoon somebody types “something calm for a Sunday evening” into the search box and finds nothing.</p>
+<p>The shop searches with <code>LIKE '%calm%'</code>. This finds texts that contain the four letters c, a, l, m. It does not find “soft piano at sunset”, or “the quietest concert of the year”, because no letter in them says that quiet and calm are nearly the same.</p>
+<h2 id="words-as-points">Words as points</h2>
+<p>Imagine a map on which every word has a place. “Quiet” and “calm” are neighbours. “Trumpet” is near “trombone”, and both are far away from “invoice”. On such a map you can measure how similar two words are: with a ruler.</p>
+<p>A flat map has too few directions for this. “Trumpet” should be near other instruments, and also near “loud”, “jazz” and “brass”. So take 64 directions instead of two. A place on this map is a list of 64 numbers, called a <em>vector</em>. The numbers have no meaning one by one. Only the distances count.</p>
+<p>Where do the places come from? A program reads a huge amount of text and moves the words around, until words that are used in similar ways are close to each other. This takes a lot of computing, but it has to be done only once. The course contains a finished map with 29,528 words and parts of words, in the file <code>shop/words.bin</code>. It was made from the model <em>potion-base-2M</em> by the Minish Lab, which anybody may use under the MIT license. <code>shop/words.md</code> has the details.</p>
+<p>A text gets a place, too. Take the average of all its words. This is called an <em>embedding</em> of the text.</p>
+<figure class="fig" id="map"><span class="fig-label">FIG_026</span><div class="fig-body" data-fig="map"><noscript>This figure needs JavaScript.</noscript></div><figcaption><b>Two hundred events on a map</b> Choose a search text and see which events are closest to it.</figcaption></figure>
+<p>The map in the figure is flat, so it had to squeeze 64 directions into two. That is why the nearest dots on the screen are not always the nearest events. The list was calculated with all 64 numbers.</p>
+<h2 id="step-1-a-type-for-vectors"><span class="step">Step 1</span>A type for vectors</h2>
+<p>A column of the type <code>vector(64)</code> holds 64 numbers. On the disk, each one takes 4 bytes. That is less exact than the 8 bytes of <code>double precision</code>, and quite enough for a place on a map.</p>
+<div class="excerpt"><header><span><b>values.py</b> <span class="do">Add to the end</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="values.py: Add to the end"><code data-code><span class="tk-k">def</span> vector(size):
+    <span class="tk-s">"""The type of a list of numbers, such as vector(64)."""</span>
+    <span class="tk-k">if</span> <span class="tk-k">not</span> 1 &lt;= size &lt;= 1900:      <span class="tk-c"># a row must fit into a page</span>
+        <span class="tk-k">raise</span> DatabaseError(<span class="tk-s">"22023"</span>, <span class="tk-s">"a vector has 1 to 1900 dimensions"</span>)
+    name = <span class="tk-s">f"</span><span class="tk-s">vector(</span>{size}<span class="tk-s">)</span><span class="tk-s">"</span>
+    <span class="tk-k">return</span> TYPES.setdefault(name, Type(name, 16385, 4 * size))
+
+
+<span class="tk-k">def</span> is_vector(type_):
+    <span class="tk-k">return</span> type_.name.startswith(<span class="tk-s">"vector"</span>)
+
+
+<span class="tk-k">def</span> named(name):
+    <span class="tk-s">"""The type with this name, as the catalog has written it down."""</span>
+    <span class="tk-k">if</span> name.startswith(<span class="tk-s">"vector"</span>):
+        <span class="tk-k">return</span> vector(int(name[7:-1]))
+    <span class="tk-k">return</span> TYPES[name]
+
+
+<span class="tk-k">def</span> read_vector(type_, text):
+    <span class="tk-s">"""'[1,2.5,3]' becomes numbers, as exact as 4 bytes can be."""</span>
+    <span class="tk-k">if</span> text.strip()[:1] + text.strip()[-1:] != <span class="tk-s">"[]"</span>:
+        <span class="tk-k">raise</span> ValueError
+    numbers = [float(part) <span class="tk-k">for</span> part <span class="tk-k">in</span> text.strip()[1:-1].split(<span class="tk-s">","</span>)]
+    size = type_.size // 4
+    <span class="tk-k">if</span> len(numbers) != size:
+        <span class="tk-k">raise</span> DatabaseError(<span class="tk-s">"22000"</span>, <span class="tk-s">f"</span><span class="tk-s">expected </span>{size}<span class="tk-s"> dimensions, </span><span class="tk-s">"</span>
+                            <span class="tk-s">f"</span><span class="tk-s">not </span>{len(numbers)}<span class="tk-s">"</span>)
+    <span class="tk-k">if</span> <span class="tk-k">not</span> all(abs(number) &lt; 3.4e38 <span class="tk-k">for</span> number <span class="tk-k">in</span> numbers):
+        <span class="tk-k">raise</span> DatabaseError(<span class="tk-s">"22003"</span>, <span class="tk-s">"this number does not fit into a vector"</span>)
+    <span class="tk-k">return</span> struct.unpack(<span class="tk-s">f"</span>{size}<span class="tk-s">f</span><span class="tk-s">"</span>, struct.pack(<span class="tk-s">f"</span>{size}<span class="tk-s">f</span><span class="tk-s">"</span>, *numbers))
+
+
+<span class="tk-k">def</span> short_number(number):
+    <span class="tk-s">"""As few digits as possible, but enough to get the same 4 bytes."""</span>
+    exact = struct.pack(<span class="tk-s">"f"</span>, number)
+    <span class="tk-k">for</span> digits <span class="tk-k">in</span> range(6, 10):
+        text = <span class="tk-s">f"</span>{number:<span class="tk-s">.</span>{digits}<span class="tk-s">g</span>}<span class="tk-s">"</span>
+        <span class="tk-k">if</span> struct.pack(<span class="tk-s">"f"</span>, float(text)) == exact:
+            <span class="tk-k">break</span>
+    <span class="tk-k">return</span> text
+</code></pre></div>
+<p>The numbers in clients’ messages are text, as always. To store a vector, the layout packs all its numbers into one field of a fixed length:</p>
+<div class="excerpt"><header><span><b>values.py</b> <span class="do">Replace Layout</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="values.py: Replace Layout"><code data-code><span class="tk-k">class</span> Layout:
+    <span class="tk-s">"""How the rows of one table become bytes, and rows again."""</span>
+
+    <span class="tk-k">def</span> __init__(self, types):
+        self.vectors = [(i, struct.Struct(<span class="tk-s">f"</span><span class="tk-s">!</span>{type_.size // 4}<span class="tk-s">f</span><span class="tk-s">"</span>))
+                        <span class="tk-k">for</span> i, type_ <span class="tk-k">in</span> enumerate(types) <span class="tk-k">if</span> is_vector(type_)]
+        self.empty = [<span class="tk-s">b""</span> <span class="tk-k">if</span> is_vector(type_) <span class="tk-k">else</span> 0 <span class="tk-k">for</span> type_ <span class="tk-k">in</span> types]
+        codes = [<span class="tk-s">f"</span>{type_.size}<span class="tk-s">s</span><span class="tk-s">"</span> <span class="tk-k">if</span> is_vector(type_)
+                 <span class="tk-k">else</span> CODES.get(type_.name, <span class="tk-s">"I"</span>) <span class="tk-k">for</span> type_ <span class="tk-k">in</span> types]
+        self.fixed = struct.Struct(<span class="tk-s">"!Q"</span> + <span class="tk-s">""</span>.join(codes))
+        self.long = [i <span class="tk-k">for</span> i, type_ <span class="tk-k">in</span> enumerate(types) <span class="tk-k">if</span> type_.size &lt; 0]
+        self.dates = [i <span class="tk-k">for</span> i, type_ <span class="tk-k">in</span> enumerate(types) <span class="tk-k">if</span> type_ == DATE]
+
+    <span class="tk-k">def</span> encode(self, row):
+        missing, values, texts = 0, list(row), []
+        <span class="tk-k">for</span> i <span class="tk-k">in</span> self.dates:
+            <span class="tk-k">if</span> row[i] <span class="tk-k">is</span> <span class="tk-k">not</span> <span class="tk-k">None</span>:
+                values[i] = row[i].toordinal()     <span class="tk-c"># days since the year 1</span>
+        <span class="tk-k">for</span> i, shape <span class="tk-k">in</span> self.vectors:
+            <span class="tk-k">if</span> row[i] <span class="tk-k">is</span> <span class="tk-k">not</span> <span class="tk-k">None</span>:
+                values[i] = shape.pack(*row[i])
+        <span class="tk-k">for</span> i <span class="tk-k">in</span> self.long:
+            <span class="tk-k">if</span> row[i] <span class="tk-k">is</span> <span class="tk-k">not</span> <span class="tk-k">None</span>:
+                texts.append(row[i].encode())
+                values[i] = len(texts[-1])
+        <span class="tk-k">for</span> i, value <span class="tk-k">in</span> enumerate(row):
+            <span class="tk-k">if</span> value <span class="tk-k">is</span> <span class="tk-k">None</span>:
+                missing |= 1 &lt;&lt; i
+                values[i] = self.empty[i]
+        <span class="tk-k">return</span> self.fixed.pack(missing, *values) + <span class="tk-s">b""</span>.join(texts)
+
+    <span class="tk-k">def</span> decode(self, data):
+        missing, *row = self.fixed.unpack_from(data)
+        at = self.fixed.size
+        <span class="tk-k">for</span> i <span class="tk-k">in</span> self.long:
+            end = at + row[i]
+            row[i], at = data[at:end].decode(), end
+        <span class="tk-k">for</span> i <span class="tk-k">in</span> self.dates:
+            row[i] = date.fromordinal(row[i] <span class="tk-k">or</span> 1)
+        <span class="tk-k">for</span> i, shape <span class="tk-k">in</span> self.vectors:
+            row[i] = shape.unpack(row[i])
+        <span class="tk-k">if</span> missing:
+            <span class="tk-k">for</span> i <span class="tk-k">in</span> range(len(row)):
+                <span class="tk-k">if</span> missing &gt;&gt; i &amp; 1:
+                    row[i] = <span class="tk-k">None</span>
+        <span class="tk-k">return</span> tuple(row)
+</code></pre></div>
+<p>The three functions that every type goes through learn about vectors:</p>
+<div class="excerpt"><header><span><b>values.py</b> <span class="do">Replace from_text</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="values.py: Replace from_text"><code data-code><span class="tk-k">def</span> from_text(type_, text):
+    <span class="tk-k">try</span>:
+        <span class="tk-k">if</span> type_ <span class="tk-k">in</span> (INTEGER, BIGINT):
+            <span class="tk-k">return</span> fit(type_, int(text))
+        <span class="tk-k">if</span> type_ == DOUBLE:
+            <span class="tk-k">return</span> float(text)
+        <span class="tk-k">if</span> type_ == BOOLEAN:
+            <span class="tk-k">return</span> BOOLEANS[text.strip().lower()]
+        <span class="tk-k">if</span> type_ == DATE:
+            <span class="tk-k">return</span> date.fromisoformat(text.strip())
+        <span class="tk-k">if</span> is_vector(type_):
+            <span class="tk-k">return</span> read_vector(type_, text)
+        <span class="tk-k">return</span> text
+    <span class="tk-k">except</span> (ValueError, KeyError):
+        <span class="tk-k">raise</span> DatabaseError(
+            <span class="tk-s">"22P02"</span>, <span class="tk-s">f'</span><span class="tk-s">invalid input for type </span>{type_.name}<span class="tk-s">: "</span>{text}<span class="tk-s">"</span><span class="tk-s">'</span>
+        ) <span class="tk-k">from</span> <span class="tk-k">None</span>
+</code></pre></div>
+<div class="excerpt"><header><span><b>values.py</b> <span class="do">Replace to_text</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="values.py: Replace to_text"><code data-code><span class="tk-k">def</span> to_text(type_, value):
+    <span class="tk-k">if</span> type_ == BOOLEAN:
+        <span class="tk-k">return</span> <span class="tk-s">"t"</span> <span class="tk-k">if</span> value <span class="tk-k">else</span> <span class="tk-s">"f"</span>
+    <span class="tk-k">if</span> type_ == DOUBLE:
+        text = repr(value).removesuffix(<span class="tk-s">".0"</span>)
+        <span class="tk-k">return</span> {<span class="tk-s">"inf"</span>: <span class="tk-s">"Infinity"</span>, <span class="tk-s">"-inf"</span>: <span class="tk-s">"-Infinity"</span>,
+                <span class="tk-s">"nan"</span>: <span class="tk-s">"NaN"</span>}.get(text, text)
+    <span class="tk-k">if</span> type_.name == <span class="tk-s">"tid"</span>:            <span class="tk-c"># the place of a row</span>
+        <span class="tk-k">return</span> <span class="tk-s">"({},{})"</span>.format(*value)
+    <span class="tk-k">if</span> is_vector(type_):
+        <span class="tk-k">return</span> <span class="tk-s">"["</span> + <span class="tk-s">","</span>.join(map(short_number, value)) + <span class="tk-s">"]"</span>
+    <span class="tk-k">return</span> str(value)
+</code></pre></div>
+<div class="excerpt"><header><span><b>values.py</b> <span class="do">Replace sort_key</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="values.py: Replace sort_key"><code data-code><span class="tk-k">def</span> sort_key(type_, value):
+    <span class="tk-s">"""Bytes that sort in the same order as the values."""</span>
+    <span class="tk-k">if</span> value <span class="tk-k">is</span> <span class="tk-k">None</span>:
+        <span class="tk-k">return</span> <span class="tk-s">b"\1"</span>               <span class="tk-c"># after everything else</span>
+    <span class="tk-k">if</span> type_ == DATE:
+        value = value.toordinal()
+    <span class="tk-k">if</span> type_ == DOUBLE:
+        bits, = struct.unpack(<span class="tk-s">"!Q"</span>, struct.pack(<span class="tk-s">"!d"</span>, value + 0.0))
+        bits ^= (1 &lt;&lt; 64) - 1 <span class="tk-k">if</span> value &lt; 0 <span class="tk-k">else</span> 1 &lt;&lt; 63
+        <span class="tk-k">return</span> <span class="tk-s">b"\0"</span> + struct.pack(<span class="tk-s">"!Q"</span>, bits)
+    <span class="tk-k">if</span> type_ == TEXT:
+        <span class="tk-k">return</span> <span class="tk-s">b"\0"</span> + value.encode().replace(<span class="tk-s">b"\0"</span>, <span class="tk-s">b"\0\xff"</span>) + <span class="tk-s">b"\0\0"</span>
+    <span class="tk-k">if</span> is_vector(type_):
+        <span class="tk-k">return</span> <span class="tk-s">b"\0"</span> + <span class="tk-s">b""</span>.join(sort_key(DOUBLE, x) <span class="tk-k">for</span> x <span class="tk-k">in</span> value)
+    <span class="tk-k">return</span> <span class="tk-s">b"\0"</span> + struct.pack(<span class="tk-s">"!Q"</span>, value + (1 &lt;&lt; 63))
+</code></pre></div>
+<p>The parser reads the size, and the catalog finds the type again after a restart:</p>
+<div class="excerpt"><header><span><b>sql.py</b> <span class="do">Replace Parser.type</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="sql.py: Replace Parser.type"><code data-code>    <span class="tk-k">def</span> type(self):
+        name = self.name()
+        <span class="tk-k">if</span> name == <span class="tk-s">"double"</span>:
+            self.expect(<span class="tk-s">"precision"</span>)
+            name = <span class="tk-s">"double precision"</span>
+        <span class="tk-k">if</span> name == <span class="tk-s">"vector"</span>:
+            self.expect(<span class="tk-s">"("</span>)
+            size = self.whole_number()
+            self.expect(<span class="tk-s">")"</span>)
+            <span class="tk-k">return</span> vector(size)
+        <span class="tk-k">if</span> name <span class="tk-k">not</span> <span class="tk-k">in</span> TYPES:
+            <span class="tk-k">raise</span> DatabaseError(<span class="tk-s">"42704"</span>, <span class="tk-s">f'</span><span class="tk-s">type "</span>{name}<span class="tk-s">" does not exist</span><span class="tk-s">'</span>)
+        <span class="tk-k">return</span> TYPES[name]
+</code></pre></div>
+<div class="excerpt"><header><span><b>sql.py</b> <span class="do">Add to the imports</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="sql.py: Add to the imports"><code data-code><span class="tk-k">from</span> values <span class="tk-k">import</span> vector
+</code></pre></div>
+<div class="excerpt"><header><span><b>catalog.py</b> <span class="do">Replace Catalog.load_table</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="catalog.py: Replace Catalog.load_table"><code data-code>    <span class="tk-k">def</span> load_table(self, number, details):
+        fields = [Field(name, named(type_), required)
+                  <span class="tk-k">for</span> name, type_, required <span class="tk-k">in</span> details[<span class="tk-s">"fields"</span>]]
+        self.tables[details[<span class="tk-s">"name"</span>]] = Table(
+            number, details[<span class="tk-s">"name"</span>], fields, self.pool.open(<span class="tk-s">f"</span>{number}<span class="tk-s">.db</span><span class="tk-s">"</span>))
+</code></pre></div>
+<div class="excerpt"><header><span><b>catalog.py</b> <span class="do">Add to the imports</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="catalog.py: Add to the imports"><code data-code><span class="tk-k">from</span> values <span class="tk-k">import</span> named
+</code></pre></div>
+<p><code>ANALYZE</code> would sort all vectors and look for common ones, which helps nobody. So it leaves them out:</p>
+<div class="excerpt"><header><span><b>stats.py</b> <span class="do">Replace analyze</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="stats.py: Replace analyze"><code data-code><span class="tk-k">def</span> analyze(table, rows):
+    <span class="tk-s">"""Yield a summary of each column."""</span>
+    <span class="tk-k">for</span> i, field <span class="tk-k">in</span> enumerate(table.fields):
+        <span class="tk-k">if</span> is_vector(field.type):
+            <span class="tk-k">continue</span>
+        values = sorted(row[i] <span class="tk-k">for</span> row <span class="tk-k">in</span> rows <span class="tk-k">if</span> row[i] <span class="tk-k">is</span> <span class="tk-k">not</span> <span class="tk-k">None</span>)
+        count = Counter(values)
+        last = len(values) - 1
+        <span class="tk-k">yield</span> {
+            <span class="tk-s">"table"</span>: table.number, <span class="tk-s">"column"</span>: field.name,
+            <span class="tk-s">"rows"</span>: len(rows), <span class="tk-s">"pages"</span>: table.heap.file.count,
+            <span class="tk-s">"nulls"</span>: len(rows) - len(values), <span class="tk-s">"distinct"</span>: len(count),
+            <span class="tk-s">"common"</span>: [(short(field.type, value), n)
+                       <span class="tk-k">for</span> value, n <span class="tk-k">in</span> count.most_common(10) <span class="tk-k">if</span> n &gt; 1],
+            <span class="tk-s">"bounds"</span>: [short(field.type, values[last * k // PARTS])
+                       <span class="tk-k">for</span> k <span class="tk-k">in</span> range(PARTS + 1)] <span class="tk-k">if</span> values <span class="tk-k">else</span> []}
+</code></pre></div>
+<div class="excerpt"><header><span><b>stats.py</b> <span class="do">Add to the imports</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="stats.py: Add to the imports"><code data-code><span class="tk-k">from</span> values <span class="tk-k">import</span> is_vector
+</code></pre></div>
+<h2 id="step-2-how-far-is-it"><span class="step">Step 2</span>How far is it?</h2>
+<p>There are three common ways to compare two vectors. The signs for them come from <em>pgvector</em>, the extension that teaches PostgreSQL about vectors.</p>
+<ul><li><code>&lt;-&gt;</code> is the ordinary distance, as measured with a ruler.</li><li><code>&lt;=&gt;</code> is the <em>cosine distance</em>. It only looks at the direction. If two vectors point the same way, it is 0, however long they are. For opposite directions it is 2.</li><li><code>&lt;#&gt;</code> multiplies the numbers pair by pair, adds everything up, and changes the sign, so that smaller means closer here, too. For vectors of length 1 it gives the same order as <code>&lt;=&gt;</code> with less work.</li></ul>
+<figure class="fig" id="measure"><span class="fig-label">FIG_027</span><div class="fig-body" data-fig="measure"><noscript>This figure needs JavaScript.</noscript></div><figcaption><b>Three ways to measure</b> Turn and stretch one of two arrows, and compare the three distances.</figcaption></figure>
+<p>For texts, the direction is what counts, so use <code>&lt;=&gt;</code>.</p>
+<div class="excerpt"><header><span><b>expressions.py</b> <span class="do">Add to the end</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="expressions.py: Add to the end"><code data-code><span class="tk-k">def</span> cosine(a, b):
+    size = math.sqrt(math.sumprod(a, a) * math.sumprod(b, b))
+    <span class="tk-k">return</span> 1 - math.sumprod(a, b) / size <span class="tk-k">if</span> size <span class="tk-k">else</span> math.nan
+
+
+DISTANCES = {<span class="tk-s">"&lt;-&gt;"</span>: math.dist, <span class="tk-s">"&lt;=&gt;"</span>: cosine,
+             <span class="tk-s">"&lt;#&gt;"</span>: <span class="tk-k">lambda</span> a, b: -math.sumprod(a, b)}
+
+
+<span class="tk-k">def</span> once(run):
+    <span class="tk-s">"""Remember the value of an expression that never changes."""</span>
+    found = []
+
+    <span class="tk-k">def</span> get(row):
+        <span class="tk-k">if</span> <span class="tk-k">not</span> found:
+            found.append(run(row))
+        <span class="tk-k">return</span> found[0]
+    <span class="tk-k">return</span> get
+</code></pre></div>
+<p><code>math.dist</code> and <code>math.sumprod</code> are written in C. A loop in Python would be many times slower, and we will call them for every row.</p>
+<p>What is <code>once</code> for? Look at this query:</p>
+<div class="excerpt is-plain"><pre tabindex="0" role="region" aria-label="Terminal"><code data-code>SELECT name FROM events ORDER BY meaning &lt;=&gt; embed('something calm') LIMIT 5;
+</code></pre></div>
+<p>The left side is different for each row, but <code>embed('something calm')</code> is always the same. Without <code>once</code>, the database would calculate it two hundred times. An expression without any column can only have one value. So calculate it when it is needed for the first time, and keep it.</p>
+<div class="excerpt"><header><span><b>expressions.py</b> <span class="do">Replace Compiler.compile</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="expressions.py: Replace Compiler.compile"><code data-code>    <span class="tk-k">def</span> compile(self, tree):
+        <span class="tk-k">if</span> isinstance(tree, Call) <span class="tk-k">and</span> tree.name <span class="tk-k">in</span> DISTANCES:
+            typed = self.distance(tree)
+        <span class="tk-k">else</span>:
+            kind = type(tree).__name__.lower()
+            typed = getattr(self, <span class="tk-s">"compile_"</span> + kind)(tree)
+        <span class="tk-k">if</span> isinstance(tree, Call) <span class="tk-k">and</span> <span class="tk-k">not</span> any(
+                isinstance(part, (Column, Slot)) <span class="tk-k">for</span> part <span class="tk-k">in</span> parts(tree)):
+            <span class="tk-k">return</span> Typed(once(typed.run), typed.type)
+        <span class="tk-k">return</span> typed
+
+    <span class="tk-k">def</span> distance(self, tree):
+        sides = [self.compile(arg) <span class="tk-k">for</span> arg <span class="tk-k">in</span> tree.args]
+        known = [side.type <span class="tk-k">for</span> side <span class="tk-k">in</span> sides <span class="tk-k">if</span> is_vector(side.type)]
+        <span class="tk-k">if</span> known:
+            sides = [self.adapt(side, known[0]) <span class="tk-k">for</span> side <span class="tk-k">in</span> sides]
+        types = [side.type <span class="tk-k">for</span> side <span class="tk-k">in</span> sides]
+        <span class="tk-k">if</span> <span class="tk-k">not</span> all(is_vector(type_) <span class="tk-k">for</span> type_ <span class="tk-k">in</span> types):
+            self.no_such(tree.name, sides)
+        <span class="tk-k">if</span> types[0] != types[1]:
+            sizes = [str(type_.size // 4) <span class="tk-k">for</span> type_ <span class="tk-k">in</span> types]
+            <span class="tk-k">raise</span> DatabaseError(<span class="tk-s">"22000"</span>, <span class="tk-s">"different vector dimensions "</span>
+                                + <span class="tk-s">" and "</span>.join(sizes))
+        <span class="tk-k">return</span> Typed(strict(DISTANCES[tree.name],
+                            *(side.run <span class="tk-k">for</span> side <span class="tk-k">in</span> sides)), DOUBLE)
+</code></pre></div>
+<div class="excerpt"><header><span><b>expressions.py</b> <span class="do">Add to the imports</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="expressions.py: Add to the imports"><code data-code><span class="tk-k">import</span> math
+<span class="tk-k">from</span> sql <span class="tk-k">import</span> Call, parts
+<span class="tk-k">from</span> values <span class="tk-k">import</span> is_vector, vector
+</code></pre></div>
+<p><code>ORDER BY … LIMIT 5</code> needs no change. Since chapter 5, the sort step keeps only the best five rows while it reads.</p>
+<h2 id="step-3-from-text-to-vector"><span class="step">Step 3</span>From text to vector</h2>
+<p>The file <code>shop/words.bin</code> begins with the number of words and the size of the vectors. Then come the words, one per line, and then the vectors. To save space, each number of a vector is stored as a single byte between -127 and 127. In front of them is one factor for the whole vector. The file is 2.2 MB instead of 7.7 MB, and the vectors of all our events still point in almost the same direction as with the exact numbers.</p>
+<div class="excerpt"><header><span><b>meaning.py</b> <span class="do">New file</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="meaning.py: New file"><code data-code><span class="tk-s">"""Meaning: turns a text into a point, with the help of word vectors."""</span>
+<span class="tk-k">import</span> math
+<span class="tk-k">import</span> re
+<span class="tk-k">import</span> struct
+<span class="tk-k">import</span> unicodedata
+<span class="tk-k">from</span> functools <span class="tk-k">import</span> lru_cache
+
+<span class="tk-k">from</span> errors <span class="tk-k">import</span> DatabaseError
+
+FILE = <span class="tk-s">"shop/words.bin"</span>            <span class="tk-c"># seen from where the server started</span>
+
+
+<span class="tk-k">def</span> plain(text):
+    <span class="tk-s">"""Without capital letters and accents."""</span>
+    text = unicodedata.normalize(<span class="tk-s">"NFD"</span>, text.lower())
+    <span class="tk-k">return</span> <span class="tk-s">""</span>.join(c <span class="tk-k">for</span> c <span class="tk-k">in</span> text <span class="tk-k">if</span> unicodedata.category(c) != <span class="tk-s">"Mn"</span>)
+
+
+<span class="tk-k">class</span> Words:
+    <span class="tk-s">"""The word vectors from the file."""</span>
+
+    <span class="tk-k">def</span> __init__(self, path):
+        <span class="tk-k">with</span> open(path, <span class="tk-s">"rb"</span>) <span class="tk-k">as</span> file:
+            count, self.size = map(int, file.readline().split())
+            self.rows = {file.readline()[:-1].decode(): i
+                         <span class="tk-k">for</span> i <span class="tk-k">in</span> range(count)}
+            self.data = file.read()
+        self.row = struct.Struct(<span class="tk-s">f"</span><span class="tk-s">!f</span>{self.size}<span class="tk-s">b</span><span class="tk-s">"</span>)
+
+    <span class="tk-k">def</span> vector(self, piece):
+        factor, *numbers = self.row.unpack_from(
+            self.data, self.rows[piece] * self.row.size)
+        <span class="tk-k">return</span> [factor * number <span class="tk-k">for</span> number <span class="tk-k">in</span> numbers]
+</code></pre></div>
+<p>Before you can look words up, you have to cut the text into words. <code>plain</code> has already removed capital letters and accents. But what about a word that is not in the file? Many long words are made of parts that are. “Vibraphonist” is unknown, so take the longest beginning that you know, then the longest part that continues it, and so on. You get <code>vi</code>, <code>##bra</code>, <code>##phon</code> and <code>##ist</code>. The file marks parts that continue a word with <code>##</code>, because the “bra” in the middle of this word has nothing to do with the word “bra”.</p>
+<div class="excerpt"><header><span><b>meaning.py</b> <span class="do">Add to the class Words</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="meaning.py: Add to the class Words"><span class="ctx">class Words:
+    ...
+</span><code data-code>    <span class="tk-k">def</span> pieces(self, text):
+        <span class="tk-s">"""Cut a text into words that we know, or parts of words."""</span>
+        <span class="tk-k">for</span> word <span class="tk-k">in</span> re.findall(<span class="tk-s">r"\w+|[^\w\s]"</span>, plain(text)):
+            <span class="tk-k">yield</span> <span class="tk-k">from</span> self.split(word)
+
+    <span class="tk-k">def</span> split(self, word):
+        <span class="tk-s">"""Always take the longest beginning that we know."""</span>
+        found, at = [], 0
+        <span class="tk-k">while</span> at &lt; len(word):
+            <span class="tk-k">for</span> end <span class="tk-k">in</span> range(len(word), at, -1):
+                piece = (<span class="tk-s">"##"</span> <span class="tk-k">if</span> at <span class="tk-k">else</span> <span class="tk-s">""</span>) + word[at:end]
+                <span class="tk-k">if</span> piece <span class="tk-k">in</span> self.rows:
+                    <span class="tk-k">break</span>
+            <span class="tk-k">else</span>:
+                <span class="tk-k">return</span> []              <span class="tk-c"># nothing fits, so leave it out</span>
+            found.append(piece)
+            at = end
+        <span class="tk-k">return</span> found
+</code></pre></div>
+<p>The text’s vector is the average of its pieces, stretched to the length 1. Then all texts can be compared, however long they are. It does not matter whether you divide by the number of words before stretching, so leave this out:</p>
+<div class="excerpt"><header><span><b>meaning.py</b> <span class="do">Add to the class Words</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="meaning.py: Add to the class Words"><span class="ctx">class Words:
+    ...
+</span><code data-code>    <span class="tk-k">def</span> embed(self, text):
+        vectors = [self.vector(piece) <span class="tk-k">for</span> piece <span class="tk-k">in</span> self.pieces(text)]
+        <span class="tk-k">if</span> <span class="tk-k">not</span> vectors:
+            <span class="tk-k">return</span> <span class="tk-k">None</span>
+        total = [sum(numbers) <span class="tk-k">for</span> numbers <span class="tk-k">in</span> zip(*vectors)]
+        length = math.hypot(*total) <span class="tk-k">or</span> 1.0
+        <span class="tk-k">return</span> tuple([number / length <span class="tk-k">for</span> number <span class="tk-k">in</span> total])
+</code></pre></div>
+<div class="excerpt"><header><span><b>meaning.py</b> <span class="do">Add to the end</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="meaning.py: Add to the end"><code data-code>@lru_cache(1)
+<span class="tk-k">def</span> words():
+    <span class="tk-s">"""Read the file when somebody needs it for the first time."""</span>
+    <span class="tk-k">try</span>:
+        <span class="tk-k">return</span> Words(FILE)
+    <span class="tk-k">except</span> OSError:
+        <span class="tk-k">raise</span> DatabaseError(<span class="tk-s">"58P01"</span>, <span class="tk-s">f"</span><span class="tk-s">cannot read </span>{FILE}<span class="tk-s">. Start the server </span><span class="tk-s">"</span>
+                            <span class="tk-s">"in the folder of the course"</span>) <span class="tk-k">from</span> <span class="tk-k">None</span>
+
+
+<span class="tk-k">def</span> embed(text):
+    <span class="tk-k">return</span> words().embed(text)
+</code></pre></div>
+<div class="excerpt"><header><span><b>try.py</b> <span class="do">Try it</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="try.py: Try it"><code data-code>known = {<span class="tk-s">"vi"</span>, <span class="tk-s">"##bra"</span>, <span class="tk-s">"##phon"</span>, <span class="tk-s">"##ist"</span>, <span class="tk-s">"trumpet"</span>, <span class="tk-s">"##s"</span>}
+
+
+<span class="tk-k">def</span> split(word):
+    found, at = [], 0
+    <span class="tk-k">while</span> at &lt; len(word):
+        <span class="tk-k">for</span> end <span class="tk-k">in</span> range(len(word), at, -1):
+            piece = (<span class="tk-s">"##"</span> <span class="tk-k">if</span> at <span class="tk-k">else</span> <span class="tk-s">""</span>) + word[at:end]
+            <span class="tk-k">if</span> piece <span class="tk-k">in</span> known:
+                <span class="tk-k">break</span>
+        <span class="tk-k">else</span>:
+            <span class="tk-k">return</span> []
+        found.append(piece)
+        at = end
+    <span class="tk-k">return</span> found
+
+
+<span class="tk-k">assert</span> split(<span class="tk-s">"vibraphonist"</span>) == [<span class="tk-s">"vi"</span>, <span class="tk-s">"##bra"</span>, <span class="tk-s">"##phon"</span>, <span class="tk-s">"##ist"</span>]
+<span class="tk-k">assert</span> split(<span class="tk-s">"trumpets"</span>) == [<span class="tk-s">"trumpet"</span>, <span class="tk-s">"##s"</span>]
+<span class="tk-k">assert</span> split(<span class="tk-s">"xylophone"</span>) == []
+</code></pre></div>
+<p>Now make it a function of SQL:</p>
+<div class="excerpt"><header><span><b>expressions.py</b> <span class="do">Add to the end</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="expressions.py: Add to the end"><code data-code>FUNCTIONS[<span class="tk-s">"embed"</span>] = [TEXT], vector(64), embed
+</code></pre></div>
+<div class="excerpt"><header><span><b>expressions.py</b> <span class="do">Add to the imports</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="expressions.py: Add to the imports"><code data-code><span class="tk-k">from</span> meaning <span class="tk-k">import</span> embed
+</code></pre></div>
+<h2 id="see-it-work">See it work</h2>
+<p>The file <code>shop/events.sql</code> contains the shop’s two hundred events. Every name and every description was invented for this guide. Restart your server, make a table, and load the file. The command <code>\i</code> runs a file with SQL. Both <code>psql</code> and <code>talk.py</code> know it.</p>
+<div class="excerpt is-plain"><pre tabindex="0" role="region" aria-label="Terminal"><code data-code>shop=&gt; CREATE TABLE events (id integer PRIMARY KEY, name text, kind text, city text, day date, price integer, about text, meaning vector(64));
+CREATE TABLE
+shop=&gt; \i shop/events.sql
+INSERT 0 200
+shop=&gt; SELECT name FROM events WHERE about LIKE '%calm%';
+        name
+---------------------
+ Ida Solheim Quartet
+ Blue Hour Piano
+ Silver Needle
+(3 rows)
+</code></pre></div>
+<p>Three events contain the letters. Now give each event its place on the map, and ask again:</p>
+<div class="excerpt is-plain"><pre tabindex="0" role="region" aria-label="Terminal"><code data-code>shop=&gt; UPDATE events SET meaning = embed(name || '. ' || about);
+UPDATE 200
+shop=&gt; SELECT name, about FROM events ORDER BY meaning &lt;=&gt; embed('something calm for a Sunday evening') LIMIT 5;
+        name         |                                    about
+---------------------+-----------------------------------------------------------------------------
+ Blue Hour Piano     | Soft piano at sunset with a view of the river. A calm start to the evening.
+ Hush                | The quietest concert of the year. Shoes stay outside and phones stay off.
+ Breathe Out         | Gentle yoga with live cello music. Suitable for beginners and stiff backs.
+ Bonfire Hymns       | Outdoors around a fire. Song sheets are handed out and nobody is judged.
+ Riot at the Library | Loud songs about quiet places. All proceeds go to the city library.
+(5 rows)
+</code></pre></div>
+<p>Only the first of these texts contains the word “calm”. The last one is about loud songs, and it got in because of its “quiet places”. And because it is SQL, you can combine it with everything you already have:</p>
+<div class="excerpt is-plain"><pre tabindex="0" role="region" aria-label="Terminal"><code data-code>shop=&gt; SELECT name, day, price FROM events WHERE city = 'Vienna' AND price &lt; 20 ORDER BY meaning &lt;=&gt; embed('I cannot sleep') LIMIT 3;
+            name             |    day     | price
+-----------------------------+------------+-------
+ The Late Shift              | 2027-10-21 |    15
+ Evening Prayer for Doubters | 2027-11-06 |    12
+ Songs for Sleeping Trains   | 2027-10-12 |    16
+(3 rows)
+</code></pre></div>
+<p>Now look at what does <em>not</em> work:</p>
+<div class="excerpt is-plain"><pre tabindex="0" role="region" aria-label="Terminal"><code data-code>shop=&gt; SELECT name, about FROM events ORDER BY meaning &lt;=&gt; embed('loud and angry music') LIMIT 3;
+       name       |                                       about
+------------------+------------------------------------------------------------------------------------
+ The Slow Readers | Sleepy guitars and mumbled words. Perfect for people who dislike being shouted at.
+ Nine Volt Parade | Twenty songs in forty minutes. Fast, angry and very funny.
+ Bubblegum Riot   | Sweet melodies, rude words and a very pink stage.
+(3 rows)
+
+shop=&gt; SELECT name FROM events ORDER BY meaning &lt;=&gt; embed('not calm') LIMIT 3;
+      name
+----------------
+ Hush
+ The Late Shift
+ Silver Needle
+(3 rows)
+</code></pre></div>
+<p>The first answer contains a band for people who dislike being shouted at. “Shouted” is close to “loud”, and an average does not know that the sentence says the opposite. The second one is worse. “Not calm” lies very near to “calm”, because “not” is only one more word in the average.</p>
+<div class="excerpt is-plain"><pre tabindex="0" role="region" aria-label="Terminal"><code data-code>python check.py 13
+</code></pre></div>
+<h2 id="common-traps">Common traps</h2>
+<div class="trap"><p><strong>A new text with an old vector.</strong> If somebody changes the description of an event, its vector does not change by itself. Update both in the same transaction.</p></div>
+<div class="trap"><p><strong>Mixing two models.</strong> Each model has a map of its own. The distance between a vector from one and a vector from another is a number, but it means nothing. If you change the model, all vectors have to be calculated again.</p></div>
+<div class="trap"><p><strong>There is always a nearest one.</strong> If you search for “tax return”, you still get five concerts. The database cannot tell you that nothing fits. Look at the distance too, and test which values are still useful for your texts.</p></div>
+<h2 id="how-postgresql-does-it">How PostgreSQL does it</h2>
+<ul><li><strong>An extension.</strong> PostgreSQL itself has no vectors. The type, the three signs and the indexes come from pgvector. Your syntax is the same.</li><li><strong>No <code>embed</code>.</strong> With pgvector, the program calculates the vectors and sends them as numbers. A function in the database that calls a model exists in some services and extensions.</li><li><strong>Better models.</strong> Averaging word vectors is about the simplest thing that works. Larger models read the whole sentence and understand “not” and the order of words much better. Their vectors often have several hundred or more than a thousand numbers, and calculating them takes a graphics card or a service.</li><li><strong>Speed.</strong> pgvector compares vectors with special instructions of the processor that handle many numbers at once. Yours is slower, but the principle is the same: every row is compared.</li></ul>
+<h2 id="say-it-out-loud">Say it out loud</h2>
+<div class="qa"><div class="row"><span class="lab">IN:</span><span class="q">What is an embedding, and why does a search with embeddings find “quiet concert” when I type “calm music”?</span></div><div class="row"><span class="lab">OUT:</span><div class="a">An embedding is a list of numbers that gives a text a place in a space with many directions. A model was trained so that texts with a similar meaning get places close together. The search calculates the place of the question with the same model and returns the nearest texts. “Quiet” and “calm” are used in similar ways, so their places are close, although they have no letters in common that would help.</div></div></div>
+<h2 id="test-yourself">Test yourself</h2>
+<details><summary>Why does it not matter for &lt;code&gt;&amp;lt;=&amp;gt;&lt;/code&gt; that one description has five words and another one has fifty?</summary>
+<p>It only compares directions. A sum of more words makes a longer vector, but the length does not count.</p>
+</details>
+<details><summary>A table has 200 rows. How many times is &lt;code&gt;embed('something calm')&lt;/code&gt; calculated in one query, and why?</summary>
+<p>Once. It does not contain a column, so it has the same value for every row, and <code>once</code> keeps it.</p>
+</details>
+<details><summary>What happens to “calm music” and “music calm”?</summary>
+<p>They get exactly the same place, because an average does not know the order. “Dog bites man” and “man bites dog” would be the same, too.</p>
+</details>
+<div class="done"><p>Does <code>python check.py 13</code> say that all passed? Then this chapter is done. Your progress stays in this browser.</p><button class="btn" type="button" data-finish="13_meaning" hidden>Mark as done</button></div>
+</div>
+</article>
+<nav class="pager measure" aria-label="Before and next"><a href="vacuum.html"><small>&larr; Before</small>Old versions pile up</a><a href="hnsw.html"><small>Next &rarr;</small>Too many to compare one by one</a></nav>
+<footer class="footer">
+<span>An independent guide, not connected to the PostgreSQL project. For learning, not for real data.</span>
+<span><a href="https://github.com/JeyaVardhan-L/Make-your-own-Database/blob/main/LICENSE">MIT license</a> · <a href="https://github.com/JeyaVardhan-L/Make-your-own-Database/issues">Report a mistake</a></span>
+</footer>
+</main>
+<script src="assets/site.js" defer></script>
+<script src="assets/figures.js" defer></script>
+</body>
+</html>

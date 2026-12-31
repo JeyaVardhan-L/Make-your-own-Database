@@ -1,0 +1,769 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>14. Too many to compare one by one · Build a database</title>
+<meta name="description" content="Connect the vectors to a graph, and walk to the nearest ones in place of comparing all of them.">
+<link rel="canonical" href="https://jeyavardhan-l.github.io/Make-your-own-Database/hnsw.html">
+<meta property="og:title" content="14. Too many to compare one by one · Build a database">
+<meta property="og:description" content="Connect the vectors to a graph, and walk to the nearest ones in place of comparing all of them.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://jeyavardhan-l.github.io/Make-your-own-Database/hnsw.html">
+<link rel="icon" href="assets/icon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&amp;family=Source+Serif+4:ital,opsz,wght@0,8..60,400;0,8..60,500;0,8..60,600;1,8..60,400&amp;display=swap">
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to the text</a>
+<header class="topbar">
+<a class="brand" href="index.html">Build a database <span>/ field guide</span></a>
+<nav class="nav" aria-label="Main"><a href="index.html">Guide</a><a href="start.html">Start</a><a href="https://github.com/JeyaVardhan-L/Make-your-own-Database">GitHub</a></nav>
+</header>
+<main class="page" id="main">
+<div class="backbar"><a class="backlink" href="index.html#contents">&larr; Contents</a></div>
+<div class="divider">14 &middot; Too many to compare one by one</div>
+<article>
+<header class="chapter-head"><span class="num">CHAPTER 14</span><h1>Too many to compare one by one</h1><p class="lede">Connect the vectors to a graph, and walk to the nearest ones in place of comparing all of them.</p></header>
+<div class="prose">
+<details class="jump"><summary>On this page</summary><ol><li><a href="#ask-your-way">Ask your way</a></li><li><a href="#step-1-a-graph-on-pages">Step 1: a graph on pages</a></li><li><a href="#step-2-walk">Step 2: walk</a></li><li><a href="#step-3-choose-neighbours">Step 3: choose neighbours</a></li><li><a href="#step-4-a-new-node">Step 4: a new node</a></li><li><a href="#step-5-take-nodes-away">Step 5: take nodes away</a></li><li><a href="#step-6-an-index-like-the-others">Step 6: an index like the others</a></li><li><a href="#step-7-tell-sql-about-it">Step 7: tell SQL about it</a></li><li><a href="#step-8-when-does-it-pay">Step 8: when does it pay?</a></li><li><a href="#see-it-work">See it work</a></li><li><a href="#common-traps">Common traps</a></li><li><a href="#how-postgresql-does-it">How PostgreSQL does it</a></li><li><a href="#say-it-out-loud">Say it out loud</a></li><li><a href="#test-yourself">Test yourself</a></li></ol></details>
+<p>Nightowl never throws an event away. Together with the archive there are now ten thousand of them, and people like to search in the archive, too. The search box answers more slowly every month.</p>
+<p>The reason is easy to see. To find the five nearest events, the database calculates the distance to <em>every</em> event. Twice as many events take twice as long.</p>
+<p>An index helped in chapter 6. It kept the values in order, so that you could jump to the right place. But points on a map with 64 directions have no order. Which of two events comes “before” the other one? The B+tree cannot help here.</p>
+<h2 id="ask-your-way">Ask your way</h2>
+<p>Imagine that you are looking for a house in a city that you do not know, and you have no map. But everybody in this city knows some neighbours, and can tell you which one of them lives closest to that house. So you ask somebody, go to the neighbour they name, and ask again. When nobody knows a neighbour who is closer, you have arrived.</p>
+<p>This is the whole idea. Each vector gets links to some of its neighbours. All vectors and links together are called a <em>graph</em>, and the vectors are its <em>nodes</em>. A search begins somewhere and walks along the links, always towards the goal. It compares the vectors that it meets on the way, and never sees the others.</p>
+<figure class="fig" id="walk"><span class="fig-label">FIG_028</span><div class="fig-body" data-fig="walk"><noscript>This figure needs JavaScript.</noscript></div><figcaption><b>Walk through the graph</b> Choose a goal and walk. Count how many of the points were compared.</figcaption></figure>
+<p>You will build it with three additions to this simple idea:</p>
+<ul><li><strong>Remember more than one.</strong> A walk that only knows its best node can end in a dead end. So keep a list of the best nodes so far, for example 40, and continue from each of them until none of them leads to anything better. The length of this list is called the <em>width</em> of the search. A wider search finds more and takes longer.</li><li><strong>Links in different directions.</strong> If a node only knew its very nearest neighbours, a group of similar events would only know each other, and nobody could get in or out.</li><li><strong>Layers.</strong> To cross the city quickly, take the underground first. Every node is on layer 0. About one of twelve is also on layer 1, one of twelve of those is also on layer 2, and so on. The upper layers have few nodes, so their links are long. A search begins at the top and goes down a layer whenever it gets no closer.</li></ul>
+<p>The method is called HNSW, for <em>hierarchical navigable small world</em>. Yury Malkov and Dmitry Yashunin described it in 2016.</p>
+<p>It has a price. The walk can miss a node that is nearer than those it has found. The answer is <em>approximate</em>. For search results this is usually fine, and you will measure how good it is.</p>
+<h2 id="step-1-a-graph-on-pages"><span class="step">Step 1</span>A graph on pages</h2>
+<p>A node needs a place on the disk. Its record holds the vector, the links, and the place of the row in the table. All nodes with the same number of layers have records of the same length, with empty room for links. So a new link never moves a record.</p>
+<p>A link is the address of another node in one number: its page times 256, plus its slot. The number 0 means “no link”. Nobody needs it for a node, because the first record on page 0 is special. It says at which node every search begins.</p>
+<div class="excerpt"><header><span><b>hnsw.py</b> <span class="do">New file</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="hnsw.py: New file"><code data-code><span class="tk-s">"""HNSW: a graph of vectors in which you can walk to the nearest ones."""</span>
+<span class="tk-k">import</span> math
+<span class="tk-k">import</span> random
+<span class="tk-k">import</span> struct
+<span class="tk-k">from</span> contextlib <span class="tk-k">import</span> contextmanager
+<span class="tk-k">from</span> heapq <span class="tk-k">import</span> heapify, heappop, heappush
+
+<span class="tk-k">from</span> errors <span class="tk-k">import</span> DatabaseError
+<span class="tk-k">from</span> expressions <span class="tk-k">import</span> Compiler
+<span class="tk-k">from</span> heap <span class="tk-k">import</span> Heap
+<span class="tk-k">from</span> access <span class="tk-k">import</span> is_constant
+<span class="tk-k">from</span> sql <span class="tk-k">import</span> Call, Column
+
+LINKS = 12                         <span class="tk-c"># how many links a new node makes</span>
+FIRST = 2 * LINKS                  <span class="tk-c"># room for links on layer 0</span>
+WIDTH = 48                         <span class="tk-c"># how widely to look for neighbours</span>
+TOP = 6                            <span class="tk-c"># no node has more layers</span>
+HEAD = struct.Struct(<span class="tk-s">"!IHBI"</span>)      <span class="tk-c"># the row, number of layers, a twin</span>
+ENTRY = struct.Struct(<span class="tk-s">"!IB"</span>)       <span class="tk-c"># where walks begin, and its layers</span>
+
+
+<span class="tk-k">class</span> Graph:
+    <span class="tk-s">"""A node is a record: head, vector, and links for each layer."""</span>
+
+    <span class="tk-k">def</span> __init__(self, file, size):
+        self.heap = Heap(file)
+        self.point = struct.Struct(<span class="tk-s">f"</span><span class="tk-s">&lt;</span>{size}<span class="tk-s">f</span><span class="tk-s">"</span>)
+        self.vectors = self.known = <span class="tk-k">None</span>       <span class="tk-c"># see `remember`</span>
+        self.dice = random.Random(1)
+        <span class="tk-k">if</span> <span class="tk-k">not</span> file.count:
+            self.heap.insert(ENTRY.pack(0, 0))
+
+    <span class="tk-k">def</span> find(self, id):
+        <span class="tk-s">"""The page of a node, and where its record begins there."""</span>
+        n, slot = divmod(id, 256)
+        page = self.heap.file.read(n)
+        <span class="tk-k">return</span> page.data, page.slot(slot)[0]
+
+    <span class="tk-k">def</span> head(self, id):
+        <span class="tk-k">return</span> HEAD.unpack_from(*self.find(id))
+
+    <span class="tk-k">def</span> vector(self, id):
+        <span class="tk-k">if</span> self.vectors <span class="tk-k">and</span> id <span class="tk-k">in</span> self.vectors:
+            <span class="tk-k">return</span> self.vectors[id]
+        data, at = self.find(id)
+        vector = self.point.unpack_from(data, at + HEAD.size)
+        <span class="tk-k">if</span> self.vectors <span class="tk-k">is</span> <span class="tk-k">not</span> <span class="tk-k">None</span>:
+            self.vectors[id] = vector
+        <span class="tk-k">return</span> vector
+
+    <span class="tk-k">def</span> part(self, layer):
+        <span class="tk-s">"""Where a record has the links of a layer, and how many."""</span>
+        at = HEAD.size + self.point.size
+        <span class="tk-k">if</span> layer == 0:
+            <span class="tk-k">return</span> at, struct.Struct(<span class="tk-s">f"</span><span class="tk-s">!</span>{FIRST}<span class="tk-s">I</span><span class="tk-s">"</span>)
+        <span class="tk-k">return</span> (at + 4 * (FIRST + LINKS * (layer - 1)),
+                struct.Struct(<span class="tk-s">f"</span><span class="tk-s">!</span>{LINKS}<span class="tk-s">I</span><span class="tk-s">"</span>))
+
+    <span class="tk-k">def</span> links(self, id, layer):
+        <span class="tk-k">if</span> self.known <span class="tk-k">and</span> (id, layer) <span class="tk-k">in</span> self.known:
+            <span class="tk-k">return</span> self.known[id, layer]
+        data, at = self.find(id)
+        start, shape = self.part(layer)
+        <span class="tk-k">return</span> [x <span class="tk-k">for</span> x <span class="tk-k">in</span> shape.unpack_from(data, at + start) <span class="tk-k">if</span> x]
+
+    <span class="tk-k">def</span> entry(self):
+        <span class="tk-k">return</span> ENTRY.unpack(self.heap.read((0, 0)))
+</code></pre></div>
+<p>A new node changes the links of its neighbours, and then often again those of the same ones. It would be a waste to write a page each time. So, while the graph changes, the new links stay in memory. They are written once, at the end. The vectors stay in memory, too, because the same ones are needed again and again:</p>
+<div class="excerpt"><header><span><b>hnsw.py</b> <span class="do">Add to the class Graph</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="hnsw.py: Add to the class Graph"><span class="ctx">class Graph:
+    ...
+</span><code data-code>    @contextmanager
+    <span class="tk-k">def</span> remember(self):
+        <span class="tk-s">"""Keep what was read, and write new links at the end."""</span>
+        self.vectors, self.known = {}, {}
+        <span class="tk-k">try</span>:
+            <span class="tk-k">yield</span>
+            <span class="tk-k">for</span> (id, layer), links <span class="tk-k">in</span> self.known.items():
+                start, shape = self.part(layer)
+                room = shape.size // 4 - len(links)
+                n, slot = divmod(id, 256)
+                <span class="tk-k">with</span> self.heap.file.change(n) <span class="tk-k">as</span> page:
+                    shape.pack_into(page.data, page.slot(slot)[0] + start,
+                                    *links, *[0] * room)
+        <span class="tk-k">finally</span>:
+            self.vectors = self.known = <span class="tk-k">None</span>
+</code></pre></div>
+<h2 id="step-2-walk"><span class="step">Step 2</span>Walk</h2>
+<p>The walk needs two lists. <code>todo</code> holds nodes whose links we have not followed yet, the nearest first. <code>best</code> holds the best nodes so far, and its <em>worst</em> one comes first, because that is the one to throw out. Python’s <code>heapq</code> always gives you the smallest entry quickly. To get the largest distance first, store it with a minus sign.</p>
+<div class="excerpt"><header><span><b>hnsw.py</b> <span class="do">Add to the class Graph</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="hnsw.py: Add to the class Graph"><span class="ctx">class Graph:
+    ...
+</span><code data-code>    <span class="tk-k">def</span> walk(self, vector, start, width, layer):
+        <span class="tk-s">"""The nearest nodes that we can reach, as (distance, id)."""</span>
+        seen = {id <span class="tk-k">for</span> _, id <span class="tk-k">in</span> start}
+        todo, best = list(start), [(-far, id) <span class="tk-k">for</span> far, id <span class="tk-k">in</span> start]
+        heapify(todo)
+        heapify(best)              <span class="tk-c"># the worst of the best comes first</span>
+        <span class="tk-k">while</span> todo:
+            far, here = heappop(todo)
+            <span class="tk-k">if</span> len(best) &gt;= width <span class="tk-k">and</span> far &gt; -best[0][0]:
+                <span class="tk-k">break</span>              <span class="tk-c"># everything else is even farther away</span>
+            <span class="tk-k">for</span> id <span class="tk-k">in</span> self.links(here, layer):
+                <span class="tk-k">if</span> id <span class="tk-k">in</span> seen:
+                    <span class="tk-k">continue</span>
+                seen.add(id)
+                far = math.dist(vector, self.vector(id))
+                <span class="tk-k">if</span> len(best) &lt; width <span class="tk-k">or</span> far &lt; -best[0][0]:
+                    heappush(todo, (far, id))
+                    heappush(best, (-far, id))
+                    <span class="tk-k">if</span> len(best) &gt; width:
+                        heappop(best)
+        <span class="tk-k">return</span> sorted((-far, id) <span class="tk-k">for</span> far, id <span class="tk-k">in</span> best)
+</code></pre></div>
+<p>The complete search begins at the top. On the upper layers it is enough to follow a single node. Only on layer 0 is the walk wide:</p>
+<div class="excerpt"><header><span><b>hnsw.py</b> <span class="do">Add to the class Graph</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="hnsw.py: Add to the class Graph"><span class="ctx">class Graph:
+    ...
+</span><code data-code>    <span class="tk-k">def</span> nearest(self, vector, width):
+        id, layers = self.entry()
+        <span class="tk-k">if</span> <span class="tk-k">not</span> id:
+            <span class="tk-k">return</span> []
+        found = [(math.dist(vector, self.vector(id)), id)]
+        <span class="tk-k">for</span> layer <span class="tk-k">in</span> range(layers - 1, 0, -1):
+            found = self.walk(vector, found, 1, layer)
+        <span class="tk-k">return</span> self.walk(vector, found, width, 0)
+</code></pre></div>
+<h2 id="step-3-choose-neighbours"><span class="step">Step 3</span>Choose neighbours</h2>
+<p>To put a new node into the graph, search for it. The search finds the nodes that are closest to its place. Which of them become its neighbours?</p>
+<p>Take the nearest one first. Then go through the others, from near to far. Take one only if it is closer to the new node than to every neighbour you have already chosen. Otherwise you can get there through that neighbour, and you save the link for another direction.</p>
+<figure class="fig" id="neighbours"><span class="fig-label">FIG_029</span><div class="fig-body" data-fig="neighbours"><noscript>This figure needs JavaScript.</noscript></div><figcaption><b>Which neighbours?</b> Link each node to its nearest ones, or to neighbours in different directions, and try to walk from one group to the other.</figcaption></figure>
+<div class="excerpt"><header><span><b>hnsw.py</b> <span class="do">Add to the class Graph</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="hnsw.py: Add to the class Graph"><span class="ctx">class Graph:
+    ...
+</span><code data-code>    <span class="tk-k">def</span> choose(self, found, most):
+        <span class="tk-s">"""Neighbours in different directions."""</span>
+        chosen = []
+        <span class="tk-k">for</span> far, id <span class="tk-k">in</span> found:
+            vector = self.vector(id)
+            <span class="tk-k">if</span> all(math.dist(vector, self.vector(other)) &gt; far
+                   <span class="tk-k">for</span> other <span class="tk-k">in</span> chosen):
+                chosen.append(id)
+                <span class="tk-k">if</span> len(chosen) == most:
+                    <span class="tk-k">break</span>
+        <span class="tk-k">return</span> chosen
+
+    <span class="tk-k">def</span> connect(self, id, layer, found):
+        <span class="tk-s">"""Link a new node and its neighbours in both directions."""</span>
+        self.known[id, layer] = self.choose(found, LINKS)
+        most = LINKS <span class="tk-k">if</span> layer <span class="tk-k">else</span> FIRST
+        <span class="tk-k">for</span> other <span class="tk-k">in</span> self.known[id, layer]:
+            links = self.links(other, layer) + [id]
+            <span class="tk-k">if</span> len(links) &gt; most:
+                links = self.choose(self.sort(other, links), most)
+            self.known[other, layer] = links
+
+    <span class="tk-k">def</span> sort(self, id, others):
+        <span class="tk-s">"""Other nodes with their distances from this one."""</span>
+        vector = self.vector(id)
+        <span class="tk-k">return</span> sorted((math.dist(vector, self.vector(other)), other)
+                      <span class="tk-k">for</span> other <span class="tk-k">in</span> others)
+</code></pre></div>
+<p>A link has to go in both directions, because otherwise nobody would find the new node. If a neighbour has no room for one more link, it has to choose again.</p>
+<h2 id="step-4-a-new-node"><span class="step">Step 4</span>A new node</h2>
+<p>Two rows can have exactly the same vector. This happens all the time: if somebody changes the <em>price</em> of an event, the new version of the row has the same meaning as the old one. As nodes of their own, thirty versions of one event would only have links to each other, and the rest of the graph would lose them.</p>
+<p>So give each vector only one node. If the search finds a node at distance 0, the new row becomes its <em>twin</em>. A twin is a short record with the place of the row and the address of the next twin, and no links.</p>
+<div class="excerpt"><header><span><b>hnsw.py</b> <span class="do">Add to the class Graph</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="hnsw.py: Add to the class Graph"><span class="ctx">class Graph:
+    ...
+</span><code data-code>    <span class="tk-k">def</span> insert(self, vector, place):
+        start, top = self.entry()
+        layers = 1
+        <span class="tk-k">while</span> layers &lt; TOP <span class="tk-k">and</span> self.dice.random() &lt; 1 / LINKS:
+            layers += 1
+        near, found = [], []
+        <span class="tk-k">if</span> start:
+            near = [(math.dist(vector, self.vector(start)), start)]
+        <span class="tk-k">for</span> layer <span class="tk-k">in</span> range(top - 1, -1, -1):
+            width = WIDTH <span class="tk-k">if</span> layer &lt; layers <span class="tk-k">else</span> 1
+            near = self.walk(vector, near, width, layer)
+            found.insert(0, near)
+        <span class="tk-k">if</span> near <span class="tk-k">and</span> near[0][0] == 0:
+            <span class="tk-k">return</span> self.add_twin(near[0][1], place)
+        id = self.store(HEAD.pack(*place, layers, 0)
+                        + self.point.pack(*vector)
+                        + bytes(4 * (FIRST + LINKS * (layers - 1))))
+        <span class="tk-k">for</span> layer, near <span class="tk-k">in</span> enumerate(found[:layers]):
+            self.connect(id, layer, near)
+        <span class="tk-k">if</span> layers &gt; top:
+            self.heap.overwrite((0, 0), ENTRY.pack(id, layers))
+
+    <span class="tk-k">def</span> store(self, record):
+        page, slot = self.heap.insert(record)
+        <span class="tk-k">return</span> page * 256 + slot
+
+    <span class="tk-k">def</span> add_twin(self, id, place):
+        *head, twin = self.head(id)
+        new = self.store(HEAD.pack(*place, 0, twin))
+        self.heap.overwrite(divmod(id, 256), HEAD.pack(*head, new))
+
+    <span class="tk-k">def</span> twins(self, id):
+        <span class="tk-s">"""The node itself and all others with the same vector."""</span>
+        <span class="tk-k">while</span> id:
+            <span class="tk-k">yield</span> id
+            id = self.head(id)[3]
+
+    <span class="tk-k">def</span> places(self, id):
+        <span class="tk-s">"""The rows that belong to a node."""</span>
+        <span class="tk-k">for</span> twin <span class="tk-k">in</span> self.twins(id):
+            <span class="tk-k">yield</span> self.head(twin)[:2]
+</code></pre></div>
+<p>How many layers does a node get? Roll a die with twelve sides: each time you roll a one, it gets one layer more. Then about one of twelve nodes is on layer 1, whatever the order in which they arrive.</p>
+<p>If the new node has more layers than any other one, all searches begin there from now on.</p>
+<p>Try it with a thousand points on a flat map, and compare with a search that looks at all of them:</p>
+<div class="excerpt"><header><span><b>try.py</b> <span class="do">Try it</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="try.py: Try it"><code data-code><span class="tk-k">import</span> math
+<span class="tk-k">import</span> random
+<span class="tk-k">import</span> tempfile
+<span class="tk-k">from</span> hnsw <span class="tk-k">import</span> Graph
+<span class="tk-k">from</span> pool <span class="tk-k">import</span> Pool
+
+rng = random.Random(5)
+points = [(rng.random(), rng.random()) <span class="tk-k">for</span> _ <span class="tk-k">in</span> range(1000)]
+pool = Pool(tempfile.mkdtemp())
+graph = Graph(pool.open(<span class="tk-s">"graph.db"</span>), 2)
+<span class="tk-k">with</span> graph.remember():
+    <span class="tk-k">for</span> i, point <span class="tk-k">in</span> enumerate(points):
+        graph.insert(point, (i, 0))
+
+right = 0
+<span class="tk-k">for</span> _ <span class="tk-k">in</span> range(50):
+    goal = rng.random(), rng.random()
+    best = sorted(range(1000), key=<span class="tk-k">lambda</span> i: math.dist(points[i], goal))
+    found = [next(graph.places(id))[0] <span class="tk-k">for</span> _, id <span class="tk-k">in</span> graph.nearest(goal, 20)]
+    right += len(set(best[:5]) &amp; set(found[:5]))
+print(right, <span class="tk-s">"of 250 were right"</span>)
+<span class="tk-k">assert</span> right &gt; 240
+</code></pre></div>
+<h2 id="step-5-take-nodes-away"><span class="step">Step 5</span>Take nodes away</h2>
+<p>When the vacuum of chapter 12 takes a version out of a table, it asks every index to forget it. For a graph, this is the difficult part. If you simply took a node out, its neighbours would lose a link, and perhaps the only way to some other node.</p>
+<p>So every node that loses a neighbour looks at the neighbours of that neighbour, and chooses again:</p>
+<div class="excerpt"><header><span><b>hnsw.py</b> <span class="do">Add to the class Graph</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="hnsw.py: Add to the class Graph"><span class="ctx">class Graph:
+    ...
+</span><code data-code>    <span class="tk-k">def</span> remove(self, places):
+        <span class="tk-s">"""Forget these rows."""</span>
+        heads = {}
+        <span class="tk-k">for</span> (n, slot), record <span class="tk-k">in</span> self.heap.scan():
+            <span class="tk-k">if</span> (n, slot) != (0, 0):
+                heads[n * 256 + slot] = HEAD.unpack_from(record)
+        dead = {id <span class="tk-k">for</span> id, head <span class="tk-k">in</span> heads.items()
+                <span class="tk-k">if</span> head[2] <span class="tk-k">and</span> <span class="tk-k">not</span> self.shorten(id, places)}
+        <span class="tk-k">if</span> <span class="tk-k">not</span> dead:
+            <span class="tk-k">return</span>
+        <span class="tk-k">with</span> self.remember():
+            <span class="tk-k">for</span> id, (_, _, layers, _) <span class="tk-k">in</span> heads.items():
+                <span class="tk-k">for</span> layer <span class="tk-k">in</span> range(layers <span class="tk-k">if</span> id <span class="tk-k">not</span> <span class="tk-k">in</span> dead <span class="tk-k">else</span> 0):
+                    links = self.links(id, layer)
+                    <span class="tk-k">if</span> <span class="tk-k">not</span> dead.isdisjoint(links):
+                        self.known[id, layer] = self.choose(
+                            self.sort(id, self.around(id, layer, dead)),
+                            LINKS <span class="tk-k">if</span> layer <span class="tk-k">else</span> FIRST)
+        start, _ = self.entry()
+        <span class="tk-k">if</span> start <span class="tk-k">in</span> dead:
+            layers, start = max([(head[2], id) <span class="tk-k">for</span> id, head <span class="tk-k">in</span> heads.items()
+                                 <span class="tk-k">if</span> id <span class="tk-k">not</span> <span class="tk-k">in</span> dead], default=(0, 0))
+            self.heap.overwrite((0, 0), ENTRY.pack(start, layers))
+        <span class="tk-k">for</span> id <span class="tk-k">in</span> dead:
+            self.discard(id)
+
+    <span class="tk-k">def</span> around(self, id, layer, dead):
+        <span class="tk-s">"""Neighbours, and in place of dead ones their neighbours."""</span>
+        seen, todo = {id}, [id]
+        <span class="tk-k">for</span> here <span class="tk-k">in</span> todo:
+            <span class="tk-k">for</span> other <span class="tk-k">in</span> self.links(here, layer):
+                <span class="tk-k">if</span> other <span class="tk-k">not</span> <span class="tk-k">in</span> seen:
+                    seen.add(other)
+                    <span class="tk-k">if</span> other <span class="tk-k">in</span> dead:
+                        todo.append(other)
+        <span class="tk-k">return</span> seen - dead - {id}
+
+    <span class="tk-k">def</span> shorten(self, id, places):
+        <span class="tk-s">"""Take rows out of a chain of twins. Is there anything left?"""</span>
+        chain = list(self.twins(id))
+        before = [self.head(twin)[:2] <span class="tk-k">for</span> twin <span class="tk-k">in</span> chain]
+        left = [place <span class="tk-k">for</span> place <span class="tk-k">in</span> before <span class="tk-k">if</span> place <span class="tk-k">not</span> <span class="tk-k">in</span> places]
+        keep = left <span class="tk-k">or</span> before[:1]      <span class="tk-c"># a dead one stays for a moment</span>
+        <span class="tk-k">if</span> len(keep) &lt; len(chain):
+            layers = self.head(id)[2]
+            <span class="tk-k">with</span> self.heap.file.pool.step():
+                <span class="tk-k">for</span> i, place <span class="tk-k">in</span> enumerate(keep):
+                    twin = chain[i + 1] <span class="tk-k">if</span> i + 1 &lt; len(keep) <span class="tk-k">else</span> 0
+                    self.heap.overwrite(divmod(chain[i], 256), HEAD.pack(
+                        *place, 0 <span class="tk-k">if</span> i <span class="tk-k">else</span> layers, twin))
+                <span class="tk-k">for</span> twin <span class="tk-k">in</span> chain[len(keep):]:
+                    self.discard(twin)
+        <span class="tk-k">return</span> bool(left)
+
+    <span class="tk-k">def</span> discard(self, id):
+        n, slot = divmod(id, 256)
+        self.heap.clear(n, [slot])
+        <span class="tk-k">if</span> n <span class="tk-k">not</span> <span class="tk-k">in</span> self.heap.spare:
+            self.heap.spare.append(n)
+</code></pre></div>
+<p>The order matters again, as in chapter 12. First the living nodes get their new links. The dead ones are thrown away only when nobody leads to them any more. If the server crashes in between, there are some dead nodes in the graph, and the next vacuum finds them.</p>
+<h2 id="step-6-an-index-like-the-others"><span class="step">Step 6</span>An index like the others</h2>
+<p>The rest of the database should not notice how special this index is. It has the same methods as the index from chapter 6. Only the lists <code>names</code> and <code>types</code> are empty: with them, the planner checks whether an index helps with <code>WHERE</code> or with a join, and this one never does.</p>
+<p>There is one more trick. The graph measures with a ruler, because <code>math.dist</code> is the fastest way in Python. But for texts we need the cosine distance. If you stretch all vectors to the length 1, both give the same order. So the index stretches every vector before it goes into the graph.</p>
+<div class="excerpt"><header><span><b>hnsw.py</b> <span class="do">Add to the end</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="hnsw.py: Add to the end"><code data-code>OPERATORS = {<span class="tk-s">"vector_l2_ops"</span>: <span class="tk-s">"&lt;-&gt;"</span>, <span class="tk-s">"vector_cosine_ops"</span>: <span class="tk-s">"&lt;=&gt;"</span>}
+
+
+<span class="tk-k">class</span> GraphIndex:
+    method, names, types, unique = <span class="tk-s">"hnsw"</span>, (), (), <span class="tk-k">False</span>
+
+    <span class="tk-k">def</span> __init__(self, number, details, table, file):
+        self.number, self.name, self.table = number, details[<span class="tk-s">"name"</span>], table
+        self.sign = OPERATORS[details[<span class="tk-s">"operators"</span>]]
+        self.at = [f.name <span class="tk-k">for</span> f <span class="tk-k">in</span> table.fields].index(details[<span class="tk-s">"columns"</span>][0])
+        self.type = table.types[self.at]
+        self.graph = Graph(file, self.type.size // 4)
+
+    <span class="tk-k">def</span> point(self, vector):
+        <span class="tk-s">"""Where a vector is in the graph, or None if it is nowhere."""</span>
+        <span class="tk-k">if</span> vector <span class="tk-k">is</span> <span class="tk-k">None</span> <span class="tk-k">or</span> self.sign == <span class="tk-s">"&lt;-&gt;"</span>:
+            <span class="tk-k">return</span> vector
+        length = math.hypot(*vector)
+        <span class="tk-k">if</span> length:
+            shape = self.graph.point
+            <span class="tk-k">return</span> shape.unpack(shape.pack(*[x / length <span class="tk-k">for</span> x <span class="tk-k">in</span> vector]))
+
+    <span class="tk-k">def</span> check(self, row, transaction):
+        <span class="tk-k">pass</span>                       <span class="tk-c"># nothing has to be unique here</span>
+
+    <span class="tk-k">def</span> insert(self, row, place):
+        point = self.point(row[self.at])
+        <span class="tk-k">if</span> point:
+            <span class="tk-k">with</span> self.graph.heap.file.pool.step(), self.graph.remember():
+                self.graph.insert(point, place)
+
+    <span class="tk-k">def</span> build(self, transaction):
+        <span class="tk-k">with</span> self.graph.remember():
+            <span class="tk-k">for</span> row <span class="tk-k">in</span> self.table.versions():
+                point = self.point(row[self.at])
+                <span class="tk-k">if</span> point:
+                    self.graph.insert(point, row[len(self.table.fields)])
+
+    <span class="tk-k">def</span> remove(self, rows):
+        <span class="tk-k">if</span> rows:
+            self.graph.remove({row[len(self.table.fields)] <span class="tk-k">for</span> row <span class="tk-k">in</span> rows})
+
+    <span class="tk-k">def</span> goal(self, tree):
+        <span class="tk-s">"""For `column &lt;=&gt; constant`: the constant as a point."""</span>
+        <span class="tk-k">if</span> <span class="tk-k">not</span> isinstance(tree, Call) <span class="tk-k">or</span> tree.name != self.sign:
+            <span class="tk-k">return</span> <span class="tk-k">None</span>
+        name = self.table.fields[self.at].name
+        <span class="tk-k">for</span> column, other <span class="tk-k">in</span> (tree.args, tree.args[::-1]):
+            <span class="tk-k">if</span> isinstance(column, Column) <span class="tk-k">and</span> column.name == name <span class="tk-k">and</span> (
+                    is_constant(other)):
+                compiler = Compiler()
+                typed = compiler.adapt(compiler.compile(other), self.type)
+                <span class="tk-k">if</span> typed.type == self.type:
+                    <span class="tk-k">return</span> self.point(typed.run(()))
+</code></pre></div>
+<p>A row whose vector is <code>NULL</code> has no place on the map, so it is not in the index. The same goes for a vector of zeros with the cosine distance, because it has no direction.</p>
+<p><code>build</code> calls <code>remember</code> once around everything. So a new index is built in memory, and written at the end.</p>
+<div class="excerpt"><header><span><b>index.py</b> <span class="do">Replace Index.__init__</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="index.py: Replace Index.__init__"><code data-code>    method = <span class="tk-s">"btree"</span>
+
+    <span class="tk-k">def</span> __init__(self, number, name, table, names, unique, file):
+        self.number, self.name, self.table = number, name, table
+        self.names, self.unique = names, unique
+        all_names = [field.name <span class="tk-k">for</span> field <span class="tk-k">in</span> table.fields]
+        self.positions = [all_names.index(name) <span class="tk-k">for</span> name <span class="tk-k">in</span> names]
+        self.types = [table.types[i] <span class="tk-k">for</span> i <span class="tk-k">in</span> self.positions]
+        self.tree = BTree(file)
+</code></pre></div>
+<h2 id="step-7-tell-sql-about-it"><span class="step">Step 7</span>Tell SQL about it</h2>
+<p>pgvector has a syntax for this, and yours will be the same:</p>
+<div class="excerpt is-plain"><pre tabindex="0" role="region" aria-label="Terminal"><code data-code>CREATE INDEX ON archive USING hnsw (meaning vector_cosine_ops);
+</code></pre></div>
+<p>The last word says which distance the index is for. An index for <code>&lt;=&gt;</code> cannot help a query with <code>&lt;-&gt;</code>.</p>
+<div class="excerpt"><header><span><b>sql.py</b> <span class="do">Replace CreateIndex</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="sql.py: Replace CreateIndex"><code data-code>@dataclass
+<span class="tk-k">class</span> CreateIndex:
+    name: str
+    table: str
+    columns: list
+    unique: bool = <span class="tk-k">False</span>
+    method: str = <span class="tk-s">"btree"</span>
+    operators: str = <span class="tk-k">None</span>          <span class="tk-c"># such as vector_cosine_ops</span>
+</code></pre></div>
+<div class="excerpt"><header><span><b>sql.py</b> <span class="do">Replace Parser.create_index</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="sql.py: Replace Parser.create_index"><code data-code>    <span class="tk-k">def</span> create_index(self, unique=<span class="tk-k">False</span>):
+        name = <span class="tk-k">None</span> <span class="tk-k">if</span> self.next_is(<span class="tk-s">"on"</span>) <span class="tk-k">else</span> self.name()
+        self.expect(<span class="tk-s">"on"</span>)
+        table, operators = self.name(), <span class="tk-k">None</span>
+        method = self.name() <span class="tk-k">if</span> self.accept(<span class="tk-s">"using"</span>) <span class="tk-k">else</span> <span class="tk-s">"btree"</span>
+        self.expect(<span class="tk-s">"("</span>)
+        columns = self.list_of(self.name)
+        <span class="tk-k">if</span> <span class="tk-k">not</span> self.next_is(<span class="tk-s">")"</span>):
+            operators = self.name()
+        self.expect(<span class="tk-s">")"</span>)
+        <span class="tk-k">return</span> CreateIndex(name, table, columns, unique, method, operators)
+</code></pre></div>
+<p>The width of a search is a setting. Each client can choose its own with <code>SET hnsw.ef_search = 100</code>. That is pgvector’s name for it, too.</p>
+<div class="excerpt"><header><span><b>sql.py</b> <span class="do">Add to the end</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="sql.py: Add to the end"><code data-code>@dataclass
+<span class="tk-k">class</span> Set:
+    name: str
+    value: object
+</code></pre></div>
+<div class="excerpt"><header><span><b>sql.py</b> <span class="do">Add to the class Parser</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="sql.py: Add to the class Parser"><span class="ctx">class Parser:
+    ...
+</span><code data-code>    <span class="tk-k">def</span> parse_set(self):
+        name = self.name()
+        <span class="tk-k">while</span> self.accept(<span class="tk-s">"."</span>):
+            name += <span class="tk-s">"."</span> + self.name()
+        self.accept(<span class="tk-s">"="</span>, <span class="tk-s">"to"</span>) <span class="tk-k">or</span> self.wrong()
+        <span class="tk-k">return</span> Set(name, self.whole_number())
+</code></pre></div>
+<p>The catalog writes down what kind of index it is. Indexes that you made before this chapter have no <code>method</code> in their entry, and they are B+trees:</p>
+<div class="excerpt"><header><span><b>catalog.py</b> <span class="do">Replace Catalog.load_index</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="catalog.py: Replace Catalog.load_index"><code data-code>    <span class="tk-k">def</span> load_index(self, number, details):
+        table = next(table <span class="tk-k">for</span> table <span class="tk-k">in</span> self.tables.values()
+                     <span class="tk-k">if</span> table.number == details[<span class="tk-s">"table"</span>])
+        table.indexes.append(self.make_index(number, table, details))
+
+    <span class="tk-k">def</span> make_index(self, number, table, details):
+        file = self.pool.open(<span class="tk-s">f"</span>{number}<span class="tk-s">.db</span><span class="tk-s">"</span>)
+        <span class="tk-k">if</span> details.get(<span class="tk-s">"method"</span>) == <span class="tk-s">"hnsw"</span>:
+            index = GraphIndex(number, details, table, file)
+        <span class="tk-k">else</span>:
+            index = Index(number, details[<span class="tk-s">"name"</span>], table,
+                          details[<span class="tk-s">"columns"</span>], details[<span class="tk-s">"unique"</span>], file)
+        index.details = details
+        <span class="tk-k">return</span> index
+</code></pre></div>
+<div class="excerpt"><header><span><b>catalog.py</b> <span class="do">Replace Catalog.new_index</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="catalog.py: Replace Catalog.new_index"><code data-code>    <span class="tk-k">def</span> new_index(self, name, table, columns, unique=<span class="tk-k">False</span>,
+                  method=<span class="tk-s">"btree"</span>, operators=<span class="tk-k">None</span>):
+        <span class="tk-s">"""An empty index. Nobody else knows it before `add_index`."""</span>
+        table = self.table(table)
+        <span class="tk-k">for</span> column <span class="tk-k">in</span> columns:
+            <span class="tk-k">if</span> column <span class="tk-k">not</span> <span class="tk-k">in</span> [field.name <span class="tk-k">for</span> field <span class="tk-k">in</span> table.fields]:
+                <span class="tk-k">raise</span> DatabaseError(
+                    <span class="tk-s">"42703"</span>, <span class="tk-s">f'</span><span class="tk-s">column "</span>{column}<span class="tk-s">" does not exist</span><span class="tk-s">'</span>)
+        check_method(table, columns, unique, method, operators)
+        name = name <span class="tk-k">or</span> <span class="tk-s">"_"</span>.join([table.name, *columns, <span class="tk-s">"idx"</span>])
+        self.free(name)
+        number, self.next = self.next, self.next + 1
+        <span class="tk-k">return</span> self.make_index(number, table, {
+            <span class="tk-s">"name"</span>: name, <span class="tk-s">"table"</span>: table.number, <span class="tk-s">"columns"</span>: columns,
+            <span class="tk-s">"unique"</span>: unique, <span class="tk-s">"method"</span>: method, <span class="tk-s">"operators"</span>: operators})
+</code></pre></div>
+<div class="excerpt"><header><span><b>catalog.py</b> <span class="do">Replace Catalog.add_index</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="catalog.py: Replace Catalog.add_index"><code data-code>    <span class="tk-k">def</span> add_index(self, index):
+        self.remember(<span class="tk-s">"index"</span>, index.details, index.number)
+</code></pre></div>
+<div class="excerpt"><header><span><b>catalog.py</b> <span class="do">Add to the end</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="catalog.py: Add to the end"><code data-code><span class="tk-k">def</span> check_method(table, columns, unique, method, operators):
+    <span class="tk-s">"""Refuse an index that does not make sense."""</span>
+    <span class="tk-k">if</span> method <span class="tk-k">not</span> <span class="tk-k">in</span> METHODS:
+        <span class="tk-k">raise</span> DatabaseError(
+            <span class="tk-s">"42704"</span>, <span class="tk-s">f'</span><span class="tk-s">access method "</span>{method}<span class="tk-s">" does not exist</span><span class="tk-s">'</span>)
+    <span class="tk-k">if</span> operators <span class="tk-k">and</span> operators <span class="tk-k">not</span> <span class="tk-k">in</span> METHODS[method]:
+        <span class="tk-k">raise</span> DatabaseError(<span class="tk-s">"42704"</span>, <span class="tk-s">f'</span><span class="tk-s">operator class "</span>{operators}<span class="tk-s">" does not </span><span class="tk-s">'</span>
+                            <span class="tk-s">f'</span><span class="tk-s">exist for access method "</span>{method}<span class="tk-s">"</span><span class="tk-s">'</span>)
+    <span class="tk-k">if</span> method == <span class="tk-s">"btree"</span>:
+        <span class="tk-k">return</span>
+    <span class="tk-k">if</span> unique <span class="tk-k">or</span> len(columns) &gt; 1:
+        <span class="tk-k">raise</span> DatabaseError(<span class="tk-s">"0A000"</span>, <span class="tk-s">f'</span><span class="tk-s">access method "</span>{method}<span class="tk-s">" does not </span><span class="tk-s">'</span>
+                            <span class="tk-s">"support unique or multicolumn indexes"</span>)
+    type_ = next(f.type <span class="tk-k">for</span> f <span class="tk-k">in</span> table.fields <span class="tk-k">if</span> f.name == columns[0])
+    <span class="tk-k">if</span> <span class="tk-k">not</span> operators:
+        <span class="tk-k">raise</span> DatabaseError(
+            <span class="tk-s">"42704"</span>, <span class="tk-s">f"</span><span class="tk-s">data type </span>{type_.name}<span class="tk-s"> has no default operator class </span><span class="tk-s">"</span>
+            <span class="tk-s">f'</span><span class="tk-s">for access method "</span>{method}<span class="tk-s">"</span><span class="tk-s">'</span>)
+    <span class="tk-k">if</span> <span class="tk-k">not</span> is_vector(type_):
+        <span class="tk-k">raise</span> DatabaseError(<span class="tk-s">"42804"</span>, <span class="tk-s">f'</span><span class="tk-s">operator class "</span>{operators}<span class="tk-s">" does not </span><span class="tk-s">'</span>
+                            <span class="tk-s">f"</span><span class="tk-s">accept data type </span>{type_.name}<span class="tk-s">"</span>)
+
+
+METHODS = {<span class="tk-s">"btree"</span>: (), <span class="tk-s">"hnsw"</span>: OPERATORS}
+</code></pre></div>
+<div class="excerpt"><header><span><b>catalog.py</b> <span class="do">Add to the imports</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="catalog.py: Add to the imports"><code data-code><span class="tk-k">from</span> hnsw <span class="tk-k">import</span> OPERATORS, GraphIndex
+<span class="tk-k">from</span> values <span class="tk-k">import</span> is_vector
+</code></pre></div>
+<p>In <code>database.py</code>, <code>CREATE INDEX</code> passes on the two new values, and every session gets settings of its own:</p>
+<div class="excerpt"><header><span><b>database.py</b> <span class="do">Replace Database.run_createindex</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="database.py: Replace Database.run_createindex"><code data-code>    <span class="tk-k">def</span> run_createindex(self, statement):
+        index = self.catalog.new_index(
+            statement.name, statement.table, statement.columns,
+            statement.unique, statement.method, statement.operators)
+        <span class="tk-k">try</span>:
+            index.build(self.transaction)
+        <span class="tk-k">except</span> DatabaseError:          <span class="tk-c"># two rows with the same value</span>
+            self.pool.drop(<span class="tk-s">f"</span>{index.number}<span class="tk-s">.db</span><span class="tk-s">"</span>)
+            <span class="tk-k">raise</span>
+        self.catalog.add_index(index)
+        <span class="tk-k">return</span> Result(<span class="tk-s">"CREATE INDEX"</span>)
+</code></pre></div>
+<div class="excerpt"><header><span><b>database.py</b> <span class="do">Add to the function Database.__init__</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="database.py: Add to the function Database.__init__"><span class="ctx">class Database:
+    def __init__(self, folder, pages=1024):
+        ...
+</span><code data-code>        self.settings = dict(SETTINGS)
+</code></pre></div>
+<div class="excerpt"><header><span><b>database.py</b> <span class="do">Replace Database.session</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="database.py: Replace Database.session"><code data-code>    <span class="tk-k">def</span> session(self):
+        <span class="tk-s">"""The same database for one client, with its own transaction."""</span>
+        other = copy(self)
+        other.settings = dict(self.settings)
+        <span class="tk-k">return</span> other
+</code></pre></div>
+<div class="excerpt"><header><span><b>database.py</b> <span class="do">Add to the class Database</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="database.py: Add to the class Database"><span class="ctx">class Database:
+    ...
+</span><code data-code>    <span class="tk-k">def</span> run_set(self, statement):
+        name, value = statement.name, statement.value
+        <span class="tk-k">if</span> name <span class="tk-k">not</span> <span class="tk-k">in</span> SETTINGS:
+            <span class="tk-k">raise</span> DatabaseError(<span class="tk-s">"42704"</span>, <span class="tk-s">"unrecognized configuration "</span>
+                                <span class="tk-s">f'</span><span class="tk-s">parameter "</span>{name}<span class="tk-s">"</span><span class="tk-s">'</span>)
+        low, high = RANGES[name]
+        <span class="tk-k">if</span> <span class="tk-k">not</span> low &lt;= value &lt;= high:
+            <span class="tk-k">raise</span> DatabaseError(
+                <span class="tk-s">"22023"</span>, <span class="tk-s">f"</span>{value}<span class="tk-s"> is outside the valid range for parameter </span><span class="tk-s">"</span>
+                <span class="tk-s">f'</span><span class="tk-s">"</span>{name}<span class="tk-s">" (</span>{low}<span class="tk-s"> .. </span>{high}<span class="tk-s">)</span><span class="tk-s">'</span>)
+        self.settings[name] = value
+        <span class="tk-k">return</span> Result(<span class="tk-s">"SET"</span>)
+</code></pre></div>
+<div class="excerpt"><header><span><b>database.py</b> <span class="do">Add to the end</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="database.py: Add to the end"><code data-code>SETTINGS = {<span class="tk-s">"hnsw.ef_search"</span>: 40}  <span class="tk-c"># name: value at the beginning</span>
+RANGES = {<span class="tk-s">"hnsw.ef_search"</span>: (1, 1000)}
+</code></pre></div>
+<h2 id="step-8-when-does-it-pay"><span class="step">Step 8</span>When does it pay?</h2>
+<p>The new step looks like the index scan from chapter 6. It gives the rows one after the other, the nearest first.</p>
+<p>But how many will be needed? With <code>LIMIT 5</code> you want five rows. Some of the forty nodes that a search has found may lead to old versions, or to events in the wrong city. If there are not enough good ones, the step searches again, twice as widely. Because the steps of a plan pull rows from one another, this happens only if somebody asks for more.</p>
+<div class="excerpt"><header><span><b>nodes.py</b> <span class="do">Add to the end</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="nodes.py: Add to the end"><code data-code><span class="tk-k">class</span> GraphScan(IndexScan):
+    <span class="tk-s">"""The rows in the order of their distance from a point."""</span>
+
+    <span class="tk-k">def</span> __init__(self, table, alias, index, point, width):
+        self.table, self.columns = table, table.columns(alias)
+        self.index, self.point, self.width = index, point, width
+
+    <span class="tk-k">def</span> rows(self):
+        graph, seen, last, width = self.index.graph, set(), 0, self.width
+        <span class="tk-k">while</span> <span class="tk-k">True</span>:
+            found = graph.nearest(self.point, width)
+            <span class="tk-k">for</span> far, id <span class="tk-k">in</span> found:
+                <span class="tk-k">if</span> id <span class="tk-k">in</span> seen <span class="tk-k">or</span> far &lt; last:
+                    <span class="tk-k">continue</span>       <span class="tk-c"># had it before, or it comes too late</span>
+                seen.add(id)
+                last = far
+                <span class="tk-k">for</span> place <span class="tk-k">in</span> graph.places(id):
+                    row = self.table.read(place, self.transaction.snapshot)
+                    <span class="tk-k">if</span> row:
+                        <span class="tk-k">yield</span> row
+            <span class="tk-k">if</span> len(found) &lt; width:
+                <span class="tk-k">return</span>             <span class="tk-c"># that was everything</span>
+            width *= 2
+</code></pre></div>
+<p>Now the planner has a new choice. It has already found the cheapest way to read the rows. After that, it would have to calculate all distances and sort. Or it can take the graph and get the rows in the right order.</p>
+<p>A condition changes the calculation. If one row in a hundred is from Vienna, the graph has to find about 500 rows to get five good ones. Then it can be cheaper to read all events from Vienna and compare each of them.</p>
+<div class="excerpt"><header><span><b>planner.py</b> <span class="do">Add to the class Planner</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="planner.py: Add to the class Planner"><span class="ctx">class Planner:
+    ...
+</span><code data-code>    <span class="tk-k">def</span> ranked(self, select, node, order):
+        <span class="tk-s">"""ORDER BY … LIMIT: does an index have the rows in this order?"""</span>
+        source = select.tables[0] <span class="tk-k">if</span> len(select.tables) == 1 <span class="tk-k">else</span> <span class="tk-k">None</span>
+        <span class="tk-k">if</span> (source <span class="tk-k">is</span> <span class="tk-k">None</span> <span class="tk-k">or</span> source.args <span class="tk-k">is</span> <span class="tk-k">not</span> <span class="tk-k">None</span> <span class="tk-k">or</span> select.lock
+                <span class="tk-k">or</span> select.distinct <span class="tk-k">or</span> select.limit <span class="tk-k">is</span> <span class="tk-k">None</span>
+                <span class="tk-k">or</span> len(order) != 1 <span class="tk-k">or</span> order[0].down):
+            <span class="tk-k">return</span> node, order
+        better = self.by_graph(select, source, node, order[0].tree)
+        <span class="tk-k">return</span> (better, []) <span class="tk-k">if</span> better <span class="tk-k">else</span> (node, order)
+
+    <span class="tk-k">def</span> by_graph(self, select, source, node, tree):
+        <span class="tk-s">"""A walk through a graph, if this is cheaper than sorting."""</span>
+        table = self.catalog.table(source.table)
+        conditions = split_and(select.where)
+        rows, _ = table.size()
+        share = max(self.guess.share(conditions), 1 / max(rows, 1))
+        need = min((select.limit + select.skip) / share, rows)
+        width = max(self.settings[<span class="tk-s">"hnsw.ef_search"</span>], round(need))
+        cost = SEARCH + width * HOP + need * FETCH
+        <span class="tk-k">if</span> cost &gt;= node.cost + node.guess * DISTANCE:
+            <span class="tk-k">return</span> <span class="tk-k">None</span>
+        <span class="tk-k">for</span> index <span class="tk-k">in</span> table.indexes:
+            point = index.method == <span class="tk-s">"hnsw"</span> <span class="tk-k">and</span> index.goal(tree)
+            <span class="tk-k">if</span> point:
+                node = price(GraphScan(table, source.alias, index, point,
+                                       width), need, cost)
+                <span class="tk-k">return</span> self.filter(node, conditions)
+</code></pre></div>
+<div class="excerpt"><header><span><b>planner.py</b> <span class="do">Add to the end</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="planner.py: Add to the end"><code data-code>DISTANCE = 1.0                     <span class="tk-c"># calculate one distance and sort</span>
+HOP = 6.0                          <span class="tk-c"># make a walk wider by one</span>
+</code></pre></div>
+<div class="excerpt"><header><span><b>planner.py</b> <span class="do">Replace Planner.__init__</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="planner.py: Replace Planner.__init__"><code data-code>    <span class="tk-k">def</span> __init__(self, catalog, settings=<span class="tk-k">None</span>):
+        self.catalog, self.settings = catalog, settings
+</code></pre></div>
+<div class="excerpt"><header><span><b>planner.py</b> <span class="do">Replace Planner.select</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="planner.py: Replace Planner.select"><code data-code>    <span class="tk-k">def</span> select(self, select):
+        <span class="tk-s">"""Give the top step and the names and types of the result."""</span>
+        self.all_columns = []
+        node = self.read(select)
+        items = expand(select.items, self.all_columns)
+        order = [entry._replace(tree=self.meant(entry.tree, items))
+                 <span class="tk-k">for</span> entry <span class="tk-k">in</span> select.order]
+        calls = [part <span class="tk-k">for</span> tree <span class="tk-k">in</span> [item.tree <span class="tk-k">for</span> item <span class="tk-k">in</span> items]
+                 + [entry.tree <span class="tk-k">for</span> entry <span class="tk-k">in</span> order] + [select.having]
+                 <span class="tk-k">for</span> part <span class="tk-k">in</span> parts(tree) <span class="tk-k">if</span> is_aggregate(part)]
+        grouped = bool(select.groups <span class="tk-k">or</span> select.having <span class="tk-k">or</span> calls)
+        <span class="tk-k">if</span> select.lock:
+            node = self.locked(select, node, grouped)
+        <span class="tk-k">if</span> grouped:
+            node, replace = self.group(select, node, items, calls)
+            items = [Item(replace(item.tree), item.name) <span class="tk-k">for</span> item <span class="tk-k">in</span> items]
+            order = [entry._replace(tree=replace(entry.tree))
+                     <span class="tk-k">for</span> entry <span class="tk-k">in</span> order]
+        <span class="tk-k">else</span>:
+            node, order = self.ranked(select, node, order)
+        <span class="tk-k">return</span> self.finish(select, node, items, order)
+</code></pre></div>
+<div class="excerpt"><header><span><b>planner.py</b> <span class="do">Add to the imports</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="planner.py: Add to the imports"><code data-code><span class="tk-k">from</span> nodes <span class="tk-k">import</span> GraphScan
+</code></pre></div>
+<div class="excerpt"><header><span><b>database.py</b> <span class="do">Replace Database.plan</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="database.py: Replace Database.plan"><code data-code>    <span class="tk-k">def</span> plan(self, select):
+        <span class="tk-s">"""The top step, and the names and types of the result."""</span>
+        node, header = Planner(self.catalog, self.settings).select(select)
+        attach(node, self.transaction)
+        <span class="tk-k">return</span> node, header
+</code></pre></div>
+<p>If <code>ranked</code> returns an empty list for the order, the planner adds no <code>Sort</code>, because the rows already arrive in order.</p>
+<h2 id="see-it-work">See it work</h2>
+<p>The archive needs ten thousand events. Make them from the two hundred that you have: each one takes its name from one event and its description from another. If the table <code>events</code> from the last chapter is still there, leave out its first three lines.</p>
+<div class="excerpt is-plain"><pre tabindex="0" role="region" aria-label="Terminal"><code data-code>shop=&gt; CREATE TABLE events (id integer PRIMARY KEY, name text, kind text, city text, day date, price integer, about text, meaning vector(64));
+CREATE TABLE
+shop=&gt; \i shop/events.sql
+INSERT 0 200
+shop=&gt; UPDATE events SET meaning = embed(name || '. ' || about);
+UPDATE 200
+shop=&gt; CREATE TABLE archive (id integer PRIMARY KEY, name text, city text, about text, meaning vector(64));
+CREATE TABLE
+shop=&gt; INSERT INTO archive SELECT a.id * 1000 + b.id, a.name, a.city, b.about, embed(a.name || '. ' || b.about) FROM events AS a, events AS b WHERE a.id &lt;= 50;
+INSERT 0 10000
+shop=&gt; ANALYZE;
+ANALYZE
+</code></pre></div>
+<p>This takes some seconds. Now search, first without an index:</p>
+<div class="excerpt is-plain"><pre tabindex="0" role="region" aria-label="Terminal"><code data-code>shop=&gt; SELECT name, about FROM archive ORDER BY meaning &lt;=&gt; embed('poems about the sea') LIMIT 5;
+     name      |                                           about
+---------------+--------------------------------------------------------------------------------------------
+ Poems and Tea | Sixty people sing sea shanties at the top of their lungs. You are the sixty first.
+ Poems and Tea | An astronomer explains how stars are born and die. Afterwards we look through a telescope.
+ Poems and Tea | Two sisters sing about summer, cold lakes and first love.
+ Poems and Tea | A women's choir sings songs about the north, the light and the way home.
+ Poems and Tea | Ten short films about ordinary objects. The director is there and likes questions.
+(5 rows)
+
+shop=&gt; EXPLAIN ANALYZE SELECT name FROM archive ORDER BY meaning &lt;=&gt; embed('poems about the sea') LIMIT 5;
+                                        QUERY PLAN
+-------------------------------------------------------------------------------------------
+ Limit  (found 5, 194.1 ms)
+    -&gt; Project  (found 5, 194.0 ms)
+       -&gt; Sort  (found 5, 0.0 ms)
+          -&gt; Table scan on archive  (guess 10000 rows, cost 10000)  (found 10000, 85.6 ms)
+(4 rows)
+</code></pre></div>
+<p>Then build the graph. This takes longer than anything else in this guide. On the laptop that the guide was written on, it took 13 seconds:</p>
+<div class="excerpt is-plain"><pre tabindex="0" role="region" aria-label="Terminal"><code data-code>shop=&gt; CREATE INDEX ON archive USING hnsw (meaning vector_cosine_ops);
+CREATE INDEX
+shop=&gt; SELECT name, about FROM archive ORDER BY meaning &lt;=&gt; embed('poems about the sea') LIMIT 5;
+     name      |                                           about
+---------------+--------------------------------------------------------------------------------------------
+ Poems and Tea | Sixty people sing sea shanties at the top of their lungs. You are the sixty first.
+ Poems and Tea | An astronomer explains how stars are born and die. Afterwards we look through a telescope.
+ Poems and Tea | Two sisters sing about summer, cold lakes and first love.
+ Poems and Tea | A women's choir sings songs about the north, the light and the way home.
+ Poems and Tea | Ten short films about ordinary objects. The director is there and likes questions.
+(5 rows)
+
+shop=&gt; EXPLAIN ANALYZE SELECT name FROM archive ORDER BY meaning &lt;=&gt; embed('poems about the sea') LIMIT 5;
+                                              QUERY PLAN
+-------------------------------------------------------------------------------------------------------
+ Limit  (found 5, 2.5 ms)
+    -&gt; Project  (found 5, 2.5 ms)
+       -&gt; Index scan on archive using archive_meaning_idx  (guess 5 rows, cost 275)  (found 5, 2.4 ms)
+(3 rows)
+</code></pre></div>
+<p>The same five events in 2.5 milliseconds, where it was 194 before. Your numbers will be different. The two plans show why it is faster: the first one reads 10,000 rows, and the second one reads five.</p>
+<p>The answers are often the same, but not always. To see what the graph misses, compare it with a very wide search, for example after <code>SET hnsw.ef_search = 1000</code>. Chapter 17 measures this properly.</p>
+<p>With a condition, the planner decides again:</p>
+<div class="excerpt is-plain"><pre tabindex="0" role="region" aria-label="Terminal"><code data-code>shop=&gt; EXPLAIN SELECT name FROM archive WHERE city = 'Vienna' ORDER BY meaning &lt;=&gt; embed('poems about the sea') LIMIT 5;
+                                       QUERY PLAN
+----------------------------------------------------------------------------------------
+ Limit
+    -&gt; Project
+       -&gt; Filter: city = 'Vienna'  (guess 5 rows, cost 401)
+          -&gt; Index scan on archive using archive_meaning_idx  (guess 42 rows, cost 397)
+(4 rows)
+
+shop=&gt; EXPLAIN SELECT name FROM archive WHERE id &lt; 1050 ORDER BY meaning &lt;=&gt; embed('poems about the sea') LIMIT 5;
+                                     QUERY PLAN
+-------------------------------------------------------------------------------------
+ Limit
+    -&gt; Project
+       -&gt; Sort
+          -&gt; Filter: id &lt; 1050  (guess 196 rows, cost 628)
+             -&gt; Index scan on archive using archive_pkey  (guess 196 rows, cost 608)
+(5 rows)
+</code></pre></div>
+<p>About one event in eight is in Vienna. So the planner expects that it has to look at 42 events to get five good ones, and the graph still pays. But only 196 events have a number below 1050. The planner reads all of them through the primary key, compares them, and gets an exact answer.</p>
+<div class="excerpt is-plain"><pre tabindex="0" role="region" aria-label="Terminal"><code data-code>python check.py 14
+</code></pre></div>
+<h2 id="common-traps">Common traps</h2>
+<div class="trap"><p><strong>The index does not help, and nobody tells you.</strong> It only works for <code>ORDER BY</code>, a distance, and <code>LIMIT</code>, in exactly this form: <code>ORDER BY meaning &lt;=&gt; … LIMIT 5</code>. With <code>DESC</code>, with a second sort column, without <code>LIMIT</code>, or with another sign than the index was made for, the database compares every row. The answer is right, only slow. Look at <code>EXPLAIN</code>.</p></div>
+<div class="trap"><p><strong>Different answers after <code>CREATE INDEX</code>.</strong> Other indexes only change the speed. This one can change the result, because it can miss a row. Before you rely on it, compare some searches with and without the index.</p></div>
+<div class="trap"><p><strong>Links only to the nearest.</strong> If you leave the rule out of <code>choose</code>, small tests still work. With real texts, which form groups, some groups can no longer be reached.</p></div>
+<div class="trap"><p><strong>Events without a vector.</strong> A row whose <code>meaning</code> is <code>NULL</code> is not in the graph, so a search with the index never returns it.</p></div>
+<h2 id="how-postgresql-does-it">How PostgreSQL does it</h2>
+<ul><li><strong>pgvector does the same.</strong> Its HNSW index also has one record for the vector and one for the links on 8 KB pages, and several rows can share a node. Its default values are 16 links, a width of 64 for building, and 40 for searching.</li><li><strong>Building in parallel.</strong> Several processes of PostgreSQL can work on one graph. Yours builds it alone, and during this time nobody else can use the database at all.</li><li><strong>Searching again.</strong> Before version 0.8, pgvector looked at 40 nodes and then applied the condition. If only two of them were in Vienna, you got two rows with <code>LIMIT 5</code>. Now you can turn on an <em>iterative scan</em> that continues, as yours does.</li><li><strong>A second kind of index.</strong> pgvector also has IVFFlat. It sorts the vectors into groups and searches only in the nearest groups. It is faster to build, and usually finds less in the same time.</li><li><strong>Three settings are fixed here.</strong> In pgvector, you choose the number of links and the width for building in <code>CREATE INDEX … WITH (m = 16, ef_construction = 64)</code>. An index for <code>&lt;#&gt;</code> does not exist in yours.</li></ul>
+<h2 id="say-it-out-loud">Say it out loud</h2>
+<div class="qa"><div class="row"><span class="lab">IN:</span><span class="q">How does an HNSW index find the nearest vectors without comparing all of them, and what do you pay for it?</span></div><div class="row"><span class="lab">OUT:</span><div class="a">It keeps the vectors in a graph in which each one is linked to some close ones in different directions. A search starts at a fixed node, always continues from the best node it has seen, and stops when no node on its list leads to something better. A few upper layers with fewer nodes help to cover long distances. The price is that the result is approximate, that the index takes long to build and needs much memory, and that every insert has to do a search and change several neighbours. With <code>ef_search</code> I can decide how much time I want to spend for a better result.</div></div></div>
+<h2 id="test-yourself">Test yourself</h2>
+<details><summary>What happens to the result and to the time if you set &lt;code&gt;hnsw.ef_search&lt;/code&gt; from 40 to 400?</summary>
+<p>The walk keeps the best 400 nodes and follows the links of all of them. It misses less and takes longer, because it compares many more vectors.</p>
+</details>
+<details><summary>Why does an update of the price not add a new node to the graph?</summary>
+<p>The new version has the same vector. It becomes a twin of the node that is already there. If the twins were nodes, they would use up the links of each other and form an island.</p>
+</details>
+<details><summary>Why does the vacuum repair the links before it throws a node away?</summary>
+<p>If the server crashed after the node was gone but before the links were repaired, links would lead to an empty slot, or later to a different event. The other way round, only some dead nodes are left, and the next vacuum finds them.</p>
+</details>
+<div class="done"><p>Does <code>python check.py 14</code> say that all passed? Then this chapter is done. Your progress stays in this browser.</p><button class="btn" type="button" data-finish="14_hnsw" hidden>Mark as done</button></div>
+</div>
+</article>
+<nav class="pager measure" aria-label="Before and next"><a href="meaning.html"><small>&larr; Before</small>Search by meaning</a><a href="words.html"><small>Next &rarr;</small>Words and meaning together</a></nav>
+<footer class="footer">
+<span>An independent guide, not connected to the PostgreSQL project. For learning, not for real data.</span>
+<span><a href="https://github.com/JeyaVardhan-L/Make-your-own-Database/blob/main/LICENSE">MIT license</a> · <a href="https://github.com/JeyaVardhan-L/Make-your-own-Database/issues">Report a mistake</a></span>
+</footer>
+</main>
+<script src="assets/site.js" defer></script>
+<script src="assets/figures.js" defer></script>
+</body>
+</html>

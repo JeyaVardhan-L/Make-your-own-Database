@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Build a database from an empty file</title>
+<meta name="description" content="Write a small PostgreSQL-style database with vector search, step by step, in Python. Seventeen chapters with interactive figures.">
+<link rel="canonical" href="https://jeyavardhan-l.github.io/Make-your-own-Database/">
+<meta property="og:title" content="Build a database from an empty file">
+<meta property="og:description" content="Write a small PostgreSQL-style database with vector search, step by step, in Python. Seventeen chapters with interactive figures.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://jeyavardhan-l.github.io/Make-your-own-Database/">
+<link rel="icon" href="assets/icon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&amp;family=Source+Serif+4:ital,opsz,wght@0,8..60,400;0,8..60,500;0,8..60,600;1,8..60,400&amp;display=swap">
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to the text</a>
+<header class="topbar">
+<a class="brand" href="index.html">Build a database <span>/ field guide</span></a>
+<nav class="nav" aria-label="Main"><a href="index.html" aria-current="page">Guide</a><a href="start.html">Start</a><a href="https://github.com/JeyaVardhan-L/Make-your-own-Database">GitHub</a></nav>
+</header>
+<main class="page" id="main">
+<section class="cover wide">
+<p class="eyebrow">Seventeen chapters &middot; Python &middot; nothing else to install</p>
+<h1>Build a <em>database</em> from an empty file.</h1>
+<div class="columns">
+<p>A database keeps data safe and answers questions about it. In this guide you write one yourself, in the style of PostgreSQL.</p>
+<p>You start with a program that can answer one question. Then things go wrong at Nightowl, a little shop for concert tickets: a report takes an hour, someone pulls the plug, two people buy the same seat. Each time you add one part.</p>
+<p>At the end you have a database that PostgreSQL&rsquo;s own client can talk to. It survives a crash, and it can find &ldquo;something calm for a Sunday evening&rdquo;.</p>
+<p>All the code is here, step by step, with a label that says where each piece goes. After every chapter a program checks your database and tells you what is still wrong.</p>
+<p>The figures are made to be touched. Press the buttons, break things, and look at what happens.</p>
+<p>You need Python and some practice with it. You do not need to know anything about databases.</p>
+</div>
+<p class="start"><a class="btn main" href="start.html">Start here</a><a class="btn" href="wire.html">Go to chapter 1</a></p>
+</section>
+
+<figure class="fig" id="machine">
+<span class="fig-label">FIG_000</span>
+<div class="fig-body" data-fig="machine"><noscript>This figure needs JavaScript.</noscript></div>
+<figcaption><b>What you will build</b> Send a question through the finished database, or save an order. The numbers say which chapters build each part.</figcaption>
+</figure>
+
+<div class="divider" id="contents">Contents</div>
+<h2 class="toc-label">First</h2>
+<ol class="toc"><li><a href="start.html"><span class="n"></span><span class="t">Before you begin</span><span class="d">Seven words, one download, and a first check that fails on purpose.</span><span class="s" data-done=""></span></a></li></ol>
+<h2 class="toc-label">Part one: store and find</h2>
+<ol class="toc"><li><a href="wire.html"><span class="n">01</span><span class="t">Talk to psql</span><span class="d">Open a door that PostgreSQL’s own client can walk through, and answer its first question.</span><span class="s" data-done="01_wire"></span></a></li><li><a href="pages.html"><span class="n">02</span><span class="t">Rows in pages</span><span class="d">Cut the file into blocks of equal size, so that one change touches one small part of the disk.</span><span class="s" data-done="02_pages"></span></a></li><li><a href="pool.html"><span class="n">03</span><span class="t">More data than memory</span><span class="d">Keep the pages that are needed now in memory, and let the others wait on the disk.</span><span class="s" data-done="03_pool"></span></a></li><li><a href="sql.html"><span class="n">04</span><span class="t">Understand SQL</span><span class="d">Turn a line of text into a tree that a program can follow, and create your first table through psql.</span><span class="s" data-done="04_sql"></span></a></li><li><a href="run.html"><span class="n">05</span><span class="t">Run a query</span><span class="d">Build small steps that hand rows to each other, and answer the owner’s first real question.</span><span class="s" data-done="05_run"></span></a></li><li><a href="btree.html"><span class="n">06</span><span class="t">Find one row fast</span><span class="d">Build a B+tree, the kind of index behind almost every database, and stop reading the whole table.</span><span class="s" data-done="06_btree"></span></a></li><li><a href="join.html"><span class="n">07</span><span class="t">Two tables</span><span class="d">Store every fact once, and put the pieces together when somebody asks.</span><span class="s" data-done="07_join"></span></a></li><li><a href="plan.html"><span class="n">08</span><span class="t">Choose the best way</span><span class="d">Teach the planner to estimate, so that it uses an index only when the index helps.</span><span class="s" data-done="08_plan"></span></a></li></ol>
+<h2 class="toc-label">Part two: lose nothing</h2>
+<ol class="toc"><li><a href="transactions.html"><span class="n">09</span><span class="t">All or nothing</span><span class="d">Group changes into transactions, and give every reader a view that does not move.</span><span class="s" data-done="09_transactions"></span></a></li><li><a href="log.html"><span class="n">10</span><span class="t">Someone pulls the plug</span><span class="d">Write every change down before you make it, so that no crash can take back what you promised.</span><span class="s" data-done="10_log"></span></a></li><li><a href="locks.html"><span class="n">11</span><span class="t">The same seat</span><span class="d">Let people wait for each other, notice when they wait in a circle, and offer a level at which nothing can go wrong.</span><span class="s" data-done="11_locks"></span></a></li><li><a href="vacuum.html"><span class="n">12</span><span class="t">Old versions pile up</span><span class="d">Find the versions that nobody can see any more, take them away, and use their space again.</span><span class="s" data-done="12_vacuum"></span></a></li></ol>
+<h2 class="toc-label">Part three: search for AI</h2>
+<ol class="toc"><li><a href="meaning.html"><span class="n">13</span><span class="t">Search by meaning</span><span class="d">Turn texts into points, so that things with a similar meaning are close together, and let SQL find the nearest ones.</span><span class="s" data-done="13_meaning"></span></a></li><li><a href="hnsw.html"><span class="n">14</span><span class="t">Too many to compare one by one</span><span class="d">Connect the vectors to a graph, and walk to the nearest ones in place of comparing all of them.</span><span class="s" data-done="14_hnsw"></span></a></li><li><a href="words.html"><span class="n">15</span><span class="t">Words and meaning together</span><span class="d">Find exact words with an index of your own, and merge its ranking with the one by meaning.</span><span class="s" data-done="15_words"></span></a></li><li><a href="guard.html"><span class="n">16</span><span class="t">Only what this user may see</span><span class="d">Give every client a name, a password and rights, and hide the rows that are none of their business.</span><span class="s" data-done="16_guard"></span></a></li><li><a href="prove.html"><span class="n">17</span><span class="t">Prove it</span><span class="d">Measure your database, find what holds it up, repair it, and put it next to PostgreSQL.</span><span class="s" data-done="17_prove"></span></a></li></ol>
+<h2 class="toc-label">When you are done, or stuck</h2>
+<ol class="toc"><li><a href="reference.html"><span class="n"></span><span class="t">All the SQL it knows</span><span class="d">Every statement that the finished database understands, with an example for each.</span><span class="s" data-done=""></span></a></li><li><a href="limits.html"><span class="n"></span><span class="t">What it cannot do</span><span class="d">An honest list of what is missing, and of what nobody has tested.</span><span class="s" data-done=""></span></a></li><li><a href="trouble.html"><span class="n"></span><span class="t">When something goes wrong</span><span class="d">What the most common messages mean, and what to do about them.</span><span class="s" data-done=""></span></a></li><li><a href="glossary.html"><span class="n"></span><span class="t">Words</span><span class="d">The words of this guide, each in a sentence or two, with the chapter that explains it.</span><span class="s" data-done=""></span></a></li></ol>
+
+<footer class="footer">
+<span>An independent guide, not connected to the PostgreSQL project. For learning, not for real data.</span>
+<span><a href="https://github.com/JeyaVardhan-L/Make-your-own-Database/blob/main/LICENSE">MIT license</a> · <a href="https://github.com/JeyaVardhan-L/Make-your-own-Database/issues">Report a mistake</a></span>
+</footer>
+</main>
+<script src="assets/site.js" defer></script>
+<script src="assets/figures.js" defer></script>
+</body>
+</html>

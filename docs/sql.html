@@ -1,0 +1,1089 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>4. Understand SQL · Build a database</title>
+<meta name="description" content="Turn a line of text into a tree that a program can follow, and create your first table through psql.">
+<link rel="canonical" href="https://jeyavardhan-l.github.io/Make-your-own-Database/sql.html">
+<meta property="og:title" content="4. Understand SQL · Build a database">
+<meta property="og:description" content="Turn a line of text into a tree that a program can follow, and create your first table through psql.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://jeyavardhan-l.github.io/Make-your-own-Database/sql.html">
+<link rel="icon" href="assets/icon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&amp;family=Source+Serif+4:ital,opsz,wght@0,8..60,400;0,8..60,500;0,8..60,600;1,8..60,400&amp;display=swap">
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to the text</a>
+<header class="topbar">
+<a class="brand" href="index.html">Build a database <span>/ field guide</span></a>
+<nav class="nav" aria-label="Main"><a href="index.html">Guide</a><a href="start.html">Start</a><a href="https://github.com/JeyaVardhan-L/Make-your-own-Database">GitHub</a></nav>
+</header>
+<main class="page" id="main">
+<div class="backbar"><a class="backlink" href="index.html#contents">&larr; Contents</a></div>
+<div class="divider">04 &middot; Understand SQL</div>
+<article>
+<header class="chapter-head"><span class="num">CHAPTER 04</span><h1>Understand SQL</h1><p class="lede">Turn a line of text into a tree that a program can follow, and create your first table through psql.</p></header>
+<div class="prose">
+<details class="jump"><summary>On this page</summary><ol><li><a href="#from-letters-to-meaning">From letters to meaning</a></li><li><a href="#step-1-more-about-types">Step 1: more about types</a></li><li><a href="#step-2-tokens">Step 2: tokens</a></li><li><a href="#step-3-what-the-tree-is-made-of">Step 3: what the tree is made of</a></li><li><a href="#step-4-the-parser">Step 4: the parser</a></li><li><a href="#step-5-expressions">Step 5: expressions</a></li><li><a href="#step-6-four-statements">Step 6: four statements</a></li><li><a href="#step-7-from-tree-to-answer">Step 7: from tree to answer</a></li><li><a href="#step-8-tables">Step 8: tables</a></li><li><a href="#step-9-put-it-together">Step 9: put it together</a></li><li><a href="#see-it-work">See it work</a></li><li><a href="#common-traps">Common traps</a></li><li><a href="#how-postgresql-does-it">How PostgreSQL does it</a></li><li><a href="#say-it-out-loud">Say it out loud</a></li><li><a href="#test-yourself">Test yourself</a></li></ol></details>
+<p>Nightowl can store rows now, and only Python can reach them. When the owner asks “which orders are not paid yet?”, somebody writes a small script. Tomorrow there is a new question and a new script.</p>
+<p>SQL solves this. People describe what they want in a language that is close to English, and the database works out the steps. For that, your server has to understand sentences like this one:</p>
+<div class="excerpt is-plain"><pre tabindex="0" role="region" aria-label="Terminal"><code data-code>SELECT buyer, price / 100 FROM orders WHERE paid = false;
+</code></pre></div>
+<h2 id="from-letters-to-meaning">From letters to meaning</h2>
+<p>This happens in two stages.</p>
+<p>First, cut the text into <em>tokens</em>. A token is a word, a number, a piece of quoted text or a symbol. Spaces and comments disappear. It is the same thing you do when you see words in a line of letters.</p>
+<p>Then find out which tokens belong together. In <code>1 + 2 * 3</code>, the <code>2</code> belongs to the <code>3</code>, because multiplying comes first. The result is a <em>tree</em>: the plus is at the top, and the multiplication hangs below it. The program that builds the tree is called a <em>parser</em>.</p>
+<figure class="fig" id="parse"><span class="fig-label">FIG_009</span><div class="fig-body" data-fig="parse"><noscript>This figure needs JavaScript.</noscript></div><figcaption><b>Text, tokens, tree</b> Pick an example or type your own. Compare the tree with and without brackets.</figcaption></figure>
+<p>A tree is easy to work with. To calculate a node, calculate its children first.</p>
+<h2 id="step-1-more-about-types"><span class="step">Step 1</span>More about types</h2>
+<p>Values arrive as text and leave as text, so each type needs to go both ways.</p>
+<div class="excerpt"><header><span><b>values.py</b> <span class="do">Add to the end</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="values.py: Add to the end"><code data-code>UNKNOWN = Type(<span class="tk-s">"unknown"</span>, 705, -2)   <span class="tk-c"># 'quoted' text whose type is open</span>
+
+TYPES = {type_.name: type_ <span class="tk-k">for</span> type_ <span class="tk-k">in</span>
+         (INTEGER, BIGINT, DOUBLE, BOOLEAN, DATE, TEXT)}
+TYPES |= {<span class="tk-s">"int"</span>: INTEGER, <span class="tk-s">"float"</span>: DOUBLE, <span class="tk-s">"bool"</span>: BOOLEAN,
+          <span class="tk-s">"varchar"</span>: TEXT}
+NUMBERS = [INTEGER, BIGINT, DOUBLE]  <span class="tk-c"># each one fits into the next</span>
+BOOLEANS = {<span class="tk-s">"t"</span>: <span class="tk-k">True</span>, <span class="tk-s">"true"</span>: <span class="tk-k">True</span>, <span class="tk-s">"f"</span>: <span class="tk-k">False</span>, <span class="tk-s">"false"</span>: <span class="tk-k">False</span>}
+
+
+<span class="tk-k">def</span> fit(type_, value):
+    <span class="tk-s">"""Refuse whole numbers that need more bytes than the type has."""</span>
+    <span class="tk-k">if</span> type_ <span class="tk-k">in</span> (INTEGER, BIGINT) <span class="tk-k">and</span> value <span class="tk-k">is</span> <span class="tk-k">not</span> <span class="tk-k">None</span>:
+        limit = 1 &lt;&lt; 8 * type_.size - 1
+        <span class="tk-k">if</span> <span class="tk-k">not</span> -limit &lt;= value &lt; limit:
+            <span class="tk-k">raise</span> DatabaseError(<span class="tk-s">"22003"</span>, <span class="tk-s">f"</span>{type_.name}<span class="tk-s"> out of range</span><span class="tk-s">"</span>)
+    <span class="tk-k">return</span> value
+
+
+<span class="tk-k">def</span> from_text(type_, text):
+    <span class="tk-k">try</span>:
+        <span class="tk-k">if</span> type_ <span class="tk-k">in</span> (INTEGER, BIGINT):
+            <span class="tk-k">return</span> fit(type_, int(text))
+        <span class="tk-k">if</span> type_ == DOUBLE:
+            <span class="tk-k">return</span> float(text)
+        <span class="tk-k">if</span> type_ == BOOLEAN:
+            <span class="tk-k">return</span> BOOLEANS[text.strip().lower()]
+        <span class="tk-k">if</span> type_ == DATE:
+            <span class="tk-k">return</span> date.fromisoformat(text.strip())
+        <span class="tk-k">return</span> text
+    <span class="tk-k">except</span> (ValueError, KeyError):
+        <span class="tk-k">raise</span> DatabaseError(
+            <span class="tk-s">"22P02"</span>, <span class="tk-s">f'</span><span class="tk-s">invalid input for type </span>{type_.name}<span class="tk-s">: "</span>{text}<span class="tk-s">"</span><span class="tk-s">'</span>
+        ) <span class="tk-k">from</span> <span class="tk-k">None</span>
+
+
+<span class="tk-k">def</span> to_text(type_, value):
+    <span class="tk-k">if</span> type_ == BOOLEAN:
+        <span class="tk-k">return</span> <span class="tk-s">"t"</span> <span class="tk-k">if</span> value <span class="tk-k">else</span> <span class="tk-s">"f"</span>
+    <span class="tk-k">if</span> type_ == DOUBLE:
+        text = repr(value).removesuffix(<span class="tk-s">".0"</span>)
+        <span class="tk-k">return</span> {<span class="tk-s">"inf"</span>: <span class="tk-s">"Infinity"</span>, <span class="tk-s">"-inf"</span>: <span class="tk-s">"-Infinity"</span>,
+                <span class="tk-s">"nan"</span>: <span class="tk-s">"NaN"</span>}.get(text, text)
+    <span class="tk-k">if</span> type_.name == <span class="tk-s">"tid"</span>:            <span class="tk-c"># the place of a row</span>
+        <span class="tk-k">return</span> <span class="tk-s">"({},{})"</span>.format(*value)
+    <span class="tk-k">return</span> str(value)
+</code></pre></div>
+<div class="excerpt"><header><span><b>values.py</b> <span class="do">Add to the imports</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="values.py: Add to the imports"><code data-code><span class="tk-k">from</span> errors <span class="tk-k">import</span> DatabaseError
+</code></pre></div>
+<p>What is the type of <code>'2027-05-14'</code>? It could be a text or a date. That depends on what it is compared with. So a quoted value starts as <code>UNKNOWN</code> and gets its type from its neighbour. PostgreSQL does the same, down to the number 705.</p>
+<p>The server has to use <code>to_text</code> when it sends rows:</p>
+<div class="excerpt"><header><span><b>server.py</b> <span class="do">Replace Connection.send_result</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="server.py: Replace Connection.send_result"><code data-code>    <span class="tk-k">def</span> send_result(self, result):
+        <span class="tk-k">if</span> result.columns:
+            self.send(wire.row_description(result.columns))
+            types = [type_ <span class="tk-k">for</span> _, type_ <span class="tk-k">in</span> result.columns]
+            <span class="tk-k">for</span> row <span class="tk-k">in</span> result.rows:
+                self.send(wire.data_row(
+                    [<span class="tk-k">None</span> <span class="tk-k">if</span> value <span class="tk-k">is</span> <span class="tk-k">None</span> <span class="tk-k">else</span> to_text(type_, value)
+                     <span class="tk-k">for</span> type_, value <span class="tk-k">in</span> zip(types, row)]))
+        self.send(wire.complete(result.tag))
+</code></pre></div>
+<div class="excerpt"><header><span><b>server.py</b> <span class="do">Add to the imports</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="server.py: Add to the imports"><code data-code><span class="tk-k">from</span> values <span class="tk-k">import</span> to_text
+</code></pre></div>
+<h2 id="step-2-tokens"><span class="step">Step 2</span>Tokens</h2>
+<p>One regular expression with a named group for every kind of token does the cutting.</p>
+<div class="excerpt"><header><span><b>sql.py</b> <span class="do">New file</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="sql.py: New file"><code data-code><span class="tk-s">"""SQL: from text to tokens, and from tokens to a tree."""</span>
+<span class="tk-k">import</span> re
+<span class="tk-k">from</span> dataclasses <span class="tk-k">import</span> dataclass
+<span class="tk-k">from</span> typing <span class="tk-k">import</span> NamedTuple
+
+<span class="tk-k">from</span> errors <span class="tk-k">import</span> DatabaseError
+<span class="tk-k">from</span> values <span class="tk-k">import</span> BIGINT, BOOLEAN, DOUBLE, INTEGER, TYPES, UNKNOWN, Type
+
+TOKEN = re.compile(<span class="tk-s">r"""
+    (?P&lt;space&gt;  \s+ | --[^\n]* )
+  | (?P&lt;number&gt; \d+ (?: \.\d+ )? (?: e[+-]?\d+ )? )
+  | (?P&lt;text&gt;   ' (?: [^'] | '' )* ' )
+  | (?P&lt;name&gt;   " [^"]+ " )
+  | (?P&lt;word&gt;   [^\W\d]\w* )
+  | (?P&lt;symbol&gt; &lt;=&gt; | &lt;-&gt; | &lt;\#&gt; | &lt;= | &gt;= | &lt;&gt; | != | :: | \|\|
+              | [-+*/%(),.;=&lt;&gt;] )
+"""</span>, re.VERBOSE | re.IGNORECASE)
+
+
+<span class="tk-k">class</span> Token(NamedTuple):
+    kind: str
+    value: str
+
+
+<span class="tk-k">def</span> tokens(sql):
+    found, at = [], 0
+    <span class="tk-k">while</span> at &lt; len(sql):
+        match = TOKEN.match(sql, at)
+        <span class="tk-k">if</span> <span class="tk-k">not</span> match:
+            <span class="tk-k">raise</span> DatabaseError(
+                <span class="tk-s">"42601"</span>, <span class="tk-s">f'</span><span class="tk-s">syntax error at or near "</span>{sql[at:at + 20]}<span class="tk-s">"</span><span class="tk-s">'</span>)
+        kind, value, at = match.lastgroup, match[0], match.end()
+        <span class="tk-k">if</span> kind == <span class="tk-s">"word"</span>:
+            value = value.lower()      <span class="tk-c"># SQL does not care about capitals</span>
+        <span class="tk-k">elif</span> kind == <span class="tk-s">"text"</span>:
+            value = value[1:-1].replace(<span class="tk-s">"''"</span>, <span class="tk-s">"'"</span>)
+        <span class="tk-k">elif</span> kind == <span class="tk-s">"name"</span>:
+            value = value[1:-1]
+        <span class="tk-k">if</span> kind != <span class="tk-s">"space"</span>:
+            found.append(Token(kind, <span class="tk-s">"&lt;&gt;"</span> <span class="tk-k">if</span> value == <span class="tk-s">"!="</span> <span class="tk-k">else</span> value))
+    <span class="tk-k">return</span> found + [Token(<span class="tk-s">"end"</span>, <span class="tk-s">""</span>)]
+</code></pre></div>
+<p>Inside quotes, two quotes in a row stand for one: <code>'Don''t'</code>. The order of the symbols matters. <code>&lt;=</code> has to come before <code>&lt;</code>, or the shorter one always wins. Some of them, such as <code>&lt;-&gt;</code>, wait for chapter 13.</p>
+<div class="trap"><p><strong>Trap.</strong> Never build SQL by gluing user input into a string. If somebody’s name is <code>x'; DROP TABLE orders; --</code>, your server will see three statements. In the text from <code>psql</code> you cannot tell who wrote which part. That is why programs send values separately from the query.</p></div>
+<h2 id="step-3-what-the-tree-is-made-of"><span class="step">Step 3</span>What the tree is made of</h2>
+<div class="excerpt"><header><span><b>sql.py</b> <span class="do">Add to the end</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="sql.py: Add to the end"><code data-code>@dataclass(frozen=<span class="tk-k">True</span>)
+<span class="tk-k">class</span> Constant:
+    value: object
+    type: Type
+
+
+@dataclass(frozen=<span class="tk-k">True</span>)
+<span class="tk-k">class</span> Column:
+    name: str
+    table: str = <span class="tk-k">None</span>
+
+
+@dataclass(frozen=<span class="tk-k">True</span>)
+<span class="tk-k">class</span> Call:
+    <span class="tk-s">"""A function or an operator, such as lower(x) or x + 1."""</span>
+    name: str
+    args: tuple
+
+
+@dataclass(frozen=<span class="tk-k">True</span>)
+<span class="tk-k">class</span> Cast:
+    value: object
+    type: Type
+
+
+@dataclass(frozen=<span class="tk-k">True</span>)
+<span class="tk-k">class</span> Star:
+    <span class="tk-s">"""The * in SELECT * and in count(*)."""</span>
+    table: str = <span class="tk-k">None</span>
+
+
+<span class="tk-k">class</span> Item(NamedTuple):
+    <span class="tk-s">"""One thing to select, and what to call it."""</span>
+    tree: object
+    name: str
+
+
+@dataclass
+<span class="tk-k">class</span> Select:
+    items: list
+    table: str = <span class="tk-k">None</span>
+    where: object = <span class="tk-k">None</span>
+
+
+<span class="tk-k">class</span> Field(NamedTuple):
+    <span class="tk-s">"""A column of a table."""</span>
+    name: str
+    type: Type
+    required: bool = <span class="tk-k">False</span>         <span class="tk-c"># NOT NULL</span>
+
+
+@dataclass
+<span class="tk-k">class</span> CreateTable:
+    name: str
+    fields: list
+
+
+@dataclass
+<span class="tk-k">class</span> DropTable:
+    name: str
+
+
+@dataclass
+<span class="tk-k">class</span> Insert:
+    table: str
+    names: list
+    rows: list
+</code></pre></div>
+<p><code>frozen</code> means that a node cannot be changed later. In return, Python lets you compare two trees with <code>==</code>, which chapter 5 needs.</p>
+<p>Operators and functions share one class. <code>1 + 2</code> is <code>Call("+", (1, 2))</code>, and <code>lower(x)</code> is <code>Call("lower", (x,))</code>.</p>
+<h2 id="step-4-the-parser"><span class="step">Step 4</span>The parser</h2>
+<p>The parser walks through the tokens from left to right and never goes back. Four small helpers do most of the work.</p>
+<div class="excerpt"><header><span><b>sql.py</b> <span class="do">Add to the end</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="sql.py: Add to the end"><code data-code>RESERVED = set(<span class="tk-s">"""select from where group having order limit offset on join
+    inner left and or not in is like between as asc desc distinct values set
+    null true false for using cross"""</span>.split())
+
+
+<span class="tk-k">class</span> Parser:
+    <span class="tk-k">def</span> __init__(self, sql):
+        self.tokens = tokens(sql)
+        self.at = 0
+
+    <span class="tk-k">def</span> next_is(self, *words):
+        token = self.tokens[self.at]
+        <span class="tk-k">return</span> token.kind <span class="tk-k">in</span> (<span class="tk-s">"word"</span>, <span class="tk-s">"symbol"</span>) <span class="tk-k">and</span> token.value <span class="tk-k">in</span> words
+
+    <span class="tk-k">def</span> accept(self, *words):
+        <span class="tk-s">"""Step over the next token if it is one of these words."""</span>
+        <span class="tk-k">if</span> self.next_is(*words):
+            self.at += 1
+            <span class="tk-k">return</span> self.tokens[self.at - 1].value
+
+    <span class="tk-k">def</span> expect(self, *words):
+        <span class="tk-k">for</span> word <span class="tk-k">in</span> words:
+            <span class="tk-k">if</span> <span class="tk-k">not</span> self.accept(word):
+                self.wrong()
+
+    <span class="tk-k">def</span> wrong(self):
+        token = self.tokens[self.at]
+        where = (<span class="tk-s">f'</span><span class="tk-s">at or near "</span>{token.value}<span class="tk-s">"</span><span class="tk-s">'</span> <span class="tk-k">if</span> token.kind != <span class="tk-s">"end"</span>
+                 <span class="tk-k">else</span> <span class="tk-s">"at end of input"</span>)
+        <span class="tk-k">raise</span> DatabaseError(<span class="tk-s">"42601"</span>, <span class="tk-s">f"</span><span class="tk-s">syntax error </span>{where}<span class="tk-s">"</span>)
+
+    <span class="tk-k">def</span> name(self):
+        token = self.tokens[self.at]
+        <span class="tk-k">if</span> token.kind != <span class="tk-s">"name"</span> <span class="tk-k">and</span> (
+                token.kind != <span class="tk-s">"word"</span> <span class="tk-k">or</span> token.value <span class="tk-k">in</span> RESERVED):
+            self.wrong()
+        self.at += 1
+        <span class="tk-k">return</span> token.value
+
+    <span class="tk-k">def</span> list_of(self, part):
+        <span class="tk-s">"""One or more parts, with commas between them."""</span>
+        found = [part()]
+        <span class="tk-k">while</span> self.accept(<span class="tk-s">","</span>):
+            found.append(part())
+        <span class="tk-k">return</span> found
+
+    <span class="tk-k">def</span> statements(self):
+        found = []
+        <span class="tk-k">while</span> <span class="tk-k">True</span>:
+            <span class="tk-k">while</span> self.accept(<span class="tk-s">";"</span>):
+                <span class="tk-k">pass</span>
+            <span class="tk-k">if</span> self.tokens[self.at].kind == <span class="tk-s">"end"</span>:
+                <span class="tk-k">return</span> found
+            found.append(self.statement())
+            <span class="tk-k">if</span> self.tokens[self.at].kind != <span class="tk-s">"end"</span>:
+                self.expect(<span class="tk-s">";"</span>)
+
+    <span class="tk-k">def</span> statement(self):
+        token = self.tokens[self.at]
+        parse = getattr(self, <span class="tk-s">"parse_"</span> + token.value, <span class="tk-k">None</span>)
+        <span class="tk-k">if</span> token.kind != <span class="tk-s">"word"</span> <span class="tk-k">or</span> <span class="tk-k">not</span> parse:
+            self.wrong()
+        self.at += 1
+        <span class="tk-k">return</span> parse()
+</code></pre></div>
+<p><code>statement</code> looks at the first word and calls the method with that name. A new kind of statement needs one new method <code>parse_...</code> and nothing else.</p>
+<h2 id="step-5-expressions"><span class="step">Step 5</span>Expressions</h2>
+<p>Now the interesting part. How does the parser know that <code>2 * 3</code> belongs together in <code>1 + 2 * 3</code>?</p>
+<p>Give every operator a strength. The method <code>expression(level)</code> reads a value and then keeps going as long as the next operator is stronger than <code>level</code>. After the <code>+</code> in <code>1 + 2 * 3</code>, it calls itself with the strength of plus. That inner call reads <code>2</code>, sees a stronger <code>*</code>, and takes it along. In <code>1 * 2 + 3</code> the inner call sees a weaker <code>+</code> and stops, so the outer one continues.</p>
+<div class="excerpt"><header><span><b>sql.py</b> <span class="do">Add to the end</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="sql.py: Add to the end"><code data-code>STRENGTH = {<span class="tk-s">"or"</span>: 1, <span class="tk-s">"and"</span>: 2, <span class="tk-s">"is"</span>: 4,
+            <span class="tk-s">"="</span>: 5, <span class="tk-s">"&lt;&gt;"</span>: 5, <span class="tk-s">"&lt;"</span>: 5, <span class="tk-s">"&lt;="</span>: 5, <span class="tk-s">"&gt;"</span>: 5, <span class="tk-s">"&gt;="</span>: 5,
+            <span class="tk-s">"in"</span>: 6, <span class="tk-s">"like"</span>: 6, <span class="tk-s">"between"</span>: 6, <span class="tk-s">"not"</span>: 6,
+            <span class="tk-s">"||"</span>: 7, <span class="tk-s">"&lt;-&gt;"</span>: 7, <span class="tk-s">"&lt;=&gt;"</span>: 7, <span class="tk-s">"&lt;#&gt;"</span>: 7,
+            <span class="tk-s">"+"</span>: 8, <span class="tk-s">"-"</span>: 8, <span class="tk-s">"*"</span>: 9, <span class="tk-s">"/"</span>: 9, <span class="tk-s">"%"</span>: 9, <span class="tk-s">"::"</span>: 11}
+NULL = Constant(<span class="tk-k">None</span>, UNKNOWN)
+</code></pre></div>
+<div class="excerpt"><header><span><b>sql.py</b> <span class="do">Add to the class Parser</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="sql.py: Add to the class Parser"><span class="ctx">class Parser:
+    ...
+</span><code data-code>    <span class="tk-k">def</span> expression(self, level=0):
+        left = self.value()
+        <span class="tk-k">while</span> <span class="tk-k">True</span>:
+            token = self.tokens[self.at]
+            strength = (STRENGTH.get(token.value, 0)
+                        <span class="tk-k">if</span> token.kind <span class="tk-k">in</span> (<span class="tk-s">"word"</span>, <span class="tk-s">"symbol"</span>) <span class="tk-k">else</span> 0)
+            <span class="tk-k">if</span> strength &lt;= level:
+                <span class="tk-k">return</span> left
+            self.at += 1
+            left = self.combine(left, token.value, strength)
+
+    <span class="tk-k">def</span> combine(self, left, word, strength):
+        <span class="tk-s">"""An operator comes after a value. Read the rest of it."""</span>
+        <span class="tk-k">if</span> word == <span class="tk-s">"not"</span>:              <span class="tk-c"># x NOT IN (...), x NOT LIKE ...</span>
+            word = self.accept(<span class="tk-s">"in"</span>, <span class="tk-s">"like"</span>, <span class="tk-s">"between"</span>) <span class="tk-k">or</span> self.wrong()
+            <span class="tk-k">return</span> Call(<span class="tk-s">"not"</span>, (self.combine(left, word, strength),))
+        <span class="tk-k">if</span> word == <span class="tk-s">"::"</span>:
+            <span class="tk-k">return</span> Cast(left, self.type())
+        <span class="tk-k">if</span> word == <span class="tk-s">"is"</span>:
+            no = self.accept(<span class="tk-s">"not"</span>)
+            self.expect(<span class="tk-s">"null"</span>)
+            tree = Call(<span class="tk-s">"is null"</span>, (left,))
+            <span class="tk-k">return</span> Call(<span class="tk-s">"not"</span>, (tree,)) <span class="tk-k">if</span> no <span class="tk-k">else</span> tree
+        <span class="tk-k">if</span> word == <span class="tk-s">"in"</span>:
+            self.expect(<span class="tk-s">"("</span>)
+            choices = self.list_of(self.expression)
+            self.expect(<span class="tk-s">")"</span>)
+            tree = Call(<span class="tk-s">"="</span>, (left, choices[0]))
+            <span class="tk-k">for</span> choice <span class="tk-k">in</span> choices[1:]:
+                tree = Call(<span class="tk-s">"or"</span>, (tree, Call(<span class="tk-s">"="</span>, (left, choice))))
+            <span class="tk-k">return</span> tree
+        <span class="tk-k">if</span> word == <span class="tk-s">"between"</span>:
+            low = self.expression(strength)
+            self.expect(<span class="tk-s">"and"</span>)
+            high = self.expression(strength)
+            <span class="tk-k">return</span> Call(<span class="tk-s">"and"</span>, (Call(<span class="tk-s">"&gt;="</span>, (left, low)),
+                                Call(<span class="tk-s">"&lt;="</span>, (left, high))))
+        <span class="tk-k">return</span> Call(word, (left, self.expression(strength)))
+</code></pre></div>
+<p><code>IN</code> and <code>BETWEEN</code> do not get nodes of their own. They are rewritten into parts that the rest of the database knows already.</p>
+<p>What is left are the values themselves: numbers, texts, columns, brackets and function calls.</p>
+<div class="excerpt"><header><span><b>sql.py</b> <span class="do">Add to the class Parser</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="sql.py: Add to the class Parser"><span class="ctx">class Parser:
+    ...
+</span><code data-code>    <span class="tk-k">def</span> value(self):
+        token = self.tokens[self.at]
+        <span class="tk-k">if</span> token.kind == <span class="tk-s">"number"</span>:
+            self.at += 1
+            <span class="tk-k">return</span> self.number(token.value)
+        <span class="tk-k">if</span> token.kind == <span class="tk-s">"text"</span>:
+            self.at += 1
+            <span class="tk-k">return</span> Constant(token.value, UNKNOWN)
+        <span class="tk-k">if</span> self.accept(<span class="tk-s">"null"</span>):
+            <span class="tk-k">return</span> NULL
+        <span class="tk-k">if</span> word := self.accept(<span class="tk-s">"true"</span>, <span class="tk-s">"false"</span>):
+            <span class="tk-k">return</span> Constant(word == <span class="tk-s">"true"</span>, BOOLEAN)
+        <span class="tk-k">if</span> self.accept(<span class="tk-s">"not"</span>):
+            <span class="tk-k">return</span> Call(<span class="tk-s">"not"</span>, (self.expression(3),))
+        <span class="tk-k">if</span> self.accept(<span class="tk-s">"-"</span>):
+            <span class="tk-k">return</span> Call(<span class="tk-s">"minus"</span>, (self.expression(10),))
+        <span class="tk-k">if</span> self.accept(<span class="tk-s">"("</span>):
+            tree = self.expression()
+            self.expect(<span class="tk-s">")"</span>)
+            <span class="tk-k">return</span> tree
+        name = self.name()
+        <span class="tk-k">if</span> self.accept(<span class="tk-s">"("</span>):
+            <span class="tk-k">return</span> Call(name, self.arguments())
+        <span class="tk-k">if</span> self.accept(<span class="tk-s">"."</span>):
+            <span class="tk-k">return</span> Column(self.name(), name)
+        <span class="tk-k">return</span> Column(name)
+
+    <span class="tk-k">def</span> number(self, text):
+        <span class="tk-k">if</span> <span class="tk-k">not</span> text.isdigit():
+            <span class="tk-k">return</span> Constant(float(text), DOUBLE)
+        value = int(text)
+        <span class="tk-k">if</span> value &gt;= 1 &lt;&lt; 63:
+            <span class="tk-k">raise</span> DatabaseError(<span class="tk-s">"22003"</span>, <span class="tk-s">"bigint out of range"</span>)
+        <span class="tk-k">return</span> Constant(value, INTEGER <span class="tk-k">if</span> value &lt; 1 &lt;&lt; 31 <span class="tk-k">else</span> BIGINT)
+
+    <span class="tk-k">def</span> arguments(self):
+        <span class="tk-k">if</span> self.accept(<span class="tk-s">")"</span>):
+            <span class="tk-k">return</span> ()
+        <span class="tk-k">if</span> self.accept(<span class="tk-s">"*"</span>):
+            found = [Star()]
+        <span class="tk-k">else</span>:
+            found = self.list_of(self.expression)
+        self.expect(<span class="tk-s">")"</span>)
+        <span class="tk-k">return</span> tuple(found)
+
+    <span class="tk-k">def</span> type(self):
+        name = self.name()
+        <span class="tk-k">if</span> name == <span class="tk-s">"double"</span>:
+            self.expect(<span class="tk-s">"precision"</span>)
+            name = <span class="tk-s">"double precision"</span>
+        <span class="tk-k">if</span> name <span class="tk-k">not</span> <span class="tk-k">in</span> TYPES:
+            <span class="tk-k">raise</span> DatabaseError(<span class="tk-s">"42704"</span>, <span class="tk-s">f'</span><span class="tk-s">type "</span>{name}<span class="tk-s">" does not exist</span><span class="tk-s">'</span>)
+        <span class="tk-k">return</span> TYPES[name]
+</code></pre></div>
+<h2 id="step-6-four-statements"><span class="step">Step 6</span>Four statements</h2>
+<div class="excerpt"><header><span><b>sql.py</b> <span class="do">Add to the class Parser</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="sql.py: Add to the class Parser"><span class="ctx">class Parser:
+    ...
+</span><code data-code>    <span class="tk-k">def</span> parse_select(self):
+        select = Select(self.list_of(self.item))
+        <span class="tk-k">if</span> self.accept(<span class="tk-s">"from"</span>):
+            select.table = self.name()
+        <span class="tk-k">if</span> self.accept(<span class="tk-s">"where"</span>):
+            select.where = self.expression()
+        <span class="tk-k">return</span> select
+
+    <span class="tk-k">def</span> item(self):
+        <span class="tk-k">if</span> self.accept(<span class="tk-s">"*"</span>):
+            <span class="tk-k">return</span> Item(Star(), <span class="tk-s">"*"</span>)
+        tree = self.expression()
+        <span class="tk-k">if</span> self.accept(<span class="tk-s">"as"</span>) <span class="tk-k">or</span> self.tokens[self.at].kind == <span class="tk-s">"name"</span> <span class="tk-k">or</span> (
+                self.tokens[self.at].kind == <span class="tk-s">"word"</span> <span class="tk-k">and</span>
+                self.tokens[self.at].value <span class="tk-k">not</span> <span class="tk-k">in</span> RESERVED):
+            <span class="tk-k">return</span> Item(tree, self.name())
+        <span class="tk-k">return</span> Item(tree, title(tree))
+
+    <span class="tk-k">def</span> parse_create(self):
+        kind = self.accept(<span class="tk-s">"table"</span>) <span class="tk-k">or</span> self.wrong()
+        <span class="tk-k">return</span> getattr(self, <span class="tk-s">"create_"</span> + kind)()
+
+    <span class="tk-k">def</span> create_table(self):
+        name = self.name()
+        self.expect(<span class="tk-s">"("</span>)
+        fields = self.list_of(self.field)
+        self.expect(<span class="tk-s">")"</span>)
+        <span class="tk-k">return</span> CreateTable(name, fields)
+
+    <span class="tk-k">def</span> field(self):
+        name, type_ = self.name(), self.type()
+        required = bool(self.accept(<span class="tk-s">"not"</span>))
+        <span class="tk-k">if</span> required:
+            self.expect(<span class="tk-s">"null"</span>)
+        <span class="tk-k">return</span> Field(name, type_, required)
+
+    <span class="tk-k">def</span> parse_drop(self):
+        self.expect(<span class="tk-s">"table"</span>)
+        <span class="tk-k">return</span> DropTable(self.name())
+
+    <span class="tk-k">def</span> parse_insert(self):
+        self.expect(<span class="tk-s">"into"</span>)
+        table, names = self.name(), <span class="tk-k">None</span>
+        <span class="tk-k">if</span> self.accept(<span class="tk-s">"("</span>):
+            names = self.list_of(self.name)
+            self.expect(<span class="tk-s">")"</span>)
+        self.expect(<span class="tk-s">"values"</span>)
+        <span class="tk-k">return</span> Insert(table, names, self.list_of(self.row))
+
+    <span class="tk-k">def</span> row(self):
+        self.expect(<span class="tk-s">"("</span>)
+        values = self.list_of(self.expression)
+        self.expect(<span class="tk-s">")"</span>)
+        <span class="tk-k">return</span> values
+</code></pre></div>
+<div class="excerpt"><header><span><b>sql.py</b> <span class="do">Add to the end</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="sql.py: Add to the end"><code data-code>SHORT = {<span class="tk-s">"integer"</span>: <span class="tk-s">"int4"</span>, <span class="tk-s">"bigint"</span>: <span class="tk-s">"int8"</span>, <span class="tk-s">"boolean"</span>: <span class="tk-s">"bool"</span>,
+         <span class="tk-s">"double precision"</span>: <span class="tk-s">"float8"</span>}
+
+
+<span class="tk-k">def</span> title(tree):
+    <span class="tk-s">"""The name of a result column that nobody named. Like PostgreSQL's."""</span>
+    <span class="tk-k">if</span> isinstance(tree, Column):
+        <span class="tk-k">return</span> tree.name
+    <span class="tk-k">if</span> isinstance(tree, Call) <span class="tk-k">and</span> tree.name.isidentifier() <span class="tk-k">and</span> (
+            tree.name <span class="tk-k">not</span> <span class="tk-k">in</span> (<span class="tk-s">"and"</span>, <span class="tk-s">"or"</span>, <span class="tk-s">"not"</span>, <span class="tk-s">"minus"</span>, <span class="tk-s">"like"</span>)):
+        <span class="tk-k">return</span> tree.name
+    <span class="tk-k">if</span> isinstance(tree, Cast):
+        inner = tree.value
+        <span class="tk-k">while</span> isinstance(inner, Cast):
+            inner = inner.value
+        <span class="tk-k">if</span> title(inner) != <span class="tk-s">"?column?"</span>:
+            <span class="tk-k">return</span> title(inner)
+        <span class="tk-k">return</span> SHORT.get(tree.type.name, tree.type.name)
+    <span class="tk-k">return</span> <span class="tk-s">"?column?"</span>
+</code></pre></div>
+<p>Try it. This prints the tree of an expression:</p>
+<div class="excerpt"><header><span><b>try.py</b> <span class="do">Try it</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="try.py: Try it"><code data-code><span class="tk-k">from</span> sql <span class="tk-k">import</span> Call, Column, Parser
+
+<span class="tk-k">def</span> tree(text):
+    where = Parser(<span class="tk-s">"SELECT 1 WHERE "</span> + text).statements()[0].where
+    <span class="tk-k">def</span> show(node):
+        <span class="tk-k">if</span> isinstance(node, Call):
+            <span class="tk-k">return</span> <span class="tk-s">f"</span><span class="tk-s">(</span>{<span class="tk-s">' '</span>.join([node.name, *map(show, node.args)])}<span class="tk-s">)</span><span class="tk-s">"</span>
+        <span class="tk-k">return</span> node.name <span class="tk-k">if</span> isinstance(node, Column) <span class="tk-k">else</span> str(node.value)
+    <span class="tk-k">return</span> show(where)
+
+<span class="tk-k">assert</span> tree(<span class="tk-s">"1 + 2 * 3"</span>) == <span class="tk-s">"(+ 1 (* 2 3))"</span>
+<span class="tk-k">assert</span> tree(<span class="tk-s">"(1 + 2) * 3"</span>) == <span class="tk-s">"(* (+ 1 2) 3)"</span>
+<span class="tk-k">assert</span> tree(<span class="tk-s">"1 - 2 - 3"</span>) == <span class="tk-s">"(- (- 1 2) 3)"</span>
+<span class="tk-k">assert</span> tree(<span class="tk-s">"a = 1 or b &lt; 2 and not c"</span>) == <span class="tk-s">"(or (= a 1) (and (&lt; b 2) (not c)))"</span>
+<span class="tk-k">assert</span> tree(<span class="tk-s">"a between 1 and 5 and b"</span>) == <span class="tk-s">"(and (and (&gt;= a 1) (&lt;= a 5)) b)"</span>
+</code></pre></div>
+<h2 id="step-7-from-tree-to-answer"><span class="step">Step 7</span>From tree to answer</h2>
+<p>To evaluate a tree you could walk through it for every row. It is faster to walk through it once and build a Python function that takes a row and gives the value. That is called <em>compiling</em> an expression. It also finds mistakes, such as a column that does not exist, before the first row is read.</p>
+<p>There is one thing to settle first. What is <code>price &gt; 100</code> if the price is missing?</p>
+<figure class="fig" id="unknown"><span class="fig-label">FIG_010</span><div class="fig-body" data-fig="unknown"><noscript>This figure needs JavaScript.</noscript></div><figcaption><b>Three answers, not two</b> Switch the price between a number and NULL, and see which queries find the order.</figcaption></figure>
+<p>NULL means “not known”. So the answer to any question about it is “not known” as well, which is NULL again. <code>WHERE</code> keeps only rows for which the answer is certainly true.</p>
+<div class="excerpt"><header><span><b>expressions.py</b> <span class="do">New file</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="expressions.py: New file"><code data-code><span class="tk-s">"""Expressions: from a tree to a Python function that takes a row."""</span>
+<span class="tk-k">import</span> operator
+<span class="tk-k">import</span> re
+<span class="tk-k">from</span> typing <span class="tk-k">import</span> NamedTuple
+
+<span class="tk-k">from</span> errors <span class="tk-k">import</span> DatabaseError
+<span class="tk-k">from</span> values <span class="tk-k">import</span> (BIGINT, BOOLEAN, DATE, DOUBLE, INTEGER, NUMBERS, TEXT,
+                    UNKNOWN, Type, fit, from_text, to_text)
+
+
+<span class="tk-k">class</span> Typed(NamedTuple):
+    run: object                    <span class="tk-c"># a function from a row to a value</span>
+    type: Type
+
+
+<span class="tk-k">class</span> Visible(NamedTuple):
+    <span class="tk-s">"""A column that an expression may use."""</span>
+    table: str
+    name: str
+    type: Type
+    hidden: bool = <span class="tk-k">False</span>           <span class="tk-c"># not part of SELECT *</span>
+
+
+<span class="tk-k">def</span> strict(function, *parts):
+    <span class="tk-s">"""NULL goes in, NULL comes out."""</span>
+    <span class="tk-k">def</span> run(row):
+        values = [part(row) <span class="tk-k">for</span> part <span class="tk-k">in</span> parts]
+        <span class="tk-k">for</span> value <span class="tk-k">in</span> values:
+            <span class="tk-k">if</span> value <span class="tk-k">is</span> <span class="tk-k">None</span>:
+                <span class="tk-k">return</span> <span class="tk-k">None</span>
+        <span class="tk-k">return</span> function(*values)
+    <span class="tk-k">return</span> run
+
+
+<span class="tk-k">def</span> both(a, b):
+    <span class="tk-k">def</span> run(row):
+        x = a(row)
+        <span class="tk-k">if</span> x <span class="tk-k">is</span> <span class="tk-k">False</span>:
+            <span class="tk-k">return</span> <span class="tk-k">False</span>
+        y = b(row)
+        <span class="tk-k">return</span> <span class="tk-k">False</span> <span class="tk-k">if</span> y <span class="tk-k">is</span> <span class="tk-k">False</span> <span class="tk-k">else</span> <span class="tk-k">None</span> <span class="tk-k">if</span> <span class="tk-k">None</span> <span class="tk-k">in</span> (x, y) <span class="tk-k">else</span> <span class="tk-k">True</span>
+    <span class="tk-k">return</span> run
+
+
+<span class="tk-k">def</span> either(a, b):
+    <span class="tk-k">def</span> run(row):
+        x = a(row)
+        <span class="tk-k">if</span> x <span class="tk-k">is</span> <span class="tk-k">True</span>:
+            <span class="tk-k">return</span> <span class="tk-k">True</span>
+        y = b(row)
+        <span class="tk-k">return</span> <span class="tk-k">True</span> <span class="tk-k">if</span> y <span class="tk-k">is</span> <span class="tk-k">True</span> <span class="tk-k">else</span> <span class="tk-k">None</span> <span class="tk-k">if</span> <span class="tk-k">None</span> <span class="tk-k">in</span> (x, y) <span class="tk-k">else</span> <span class="tk-k">False</span>
+    <span class="tk-k">return</span> run
+
+
+<span class="tk-k">def</span> divide(a, b):
+    <span class="tk-k">if</span> b == 0:
+        <span class="tk-k">raise</span> DatabaseError(<span class="tk-s">"22012"</span>, <span class="tk-s">"division by zero"</span>)
+    <span class="tk-k">if</span> isinstance(a, float) <span class="tk-k">or</span> isinstance(b, float):
+        <span class="tk-k">return</span> a / b
+    whole = abs(a) // abs(b)
+    <span class="tk-k">return</span> whole <span class="tk-k">if</span> (a &lt; 0) == (b &lt; 0) <span class="tk-k">else</span> -whole
+
+
+<span class="tk-k">def</span> like(text, pattern):
+    parts = {<span class="tk-s">"%"</span>: <span class="tk-s">".*"</span>, <span class="tk-s">"_"</span>: <span class="tk-s">"."</span>}
+    pattern = <span class="tk-s">""</span>.join(parts.get(c) <span class="tk-k">or</span> re.escape(c) <span class="tk-k">for</span> c <span class="tk-k">in</span> pattern)
+    <span class="tk-k">return</span> re.fullmatch(pattern, text, re.DOTALL) <span class="tk-k">is</span> <span class="tk-k">not</span> <span class="tk-k">None</span>
+
+
+COMPARE = {<span class="tk-s">"="</span>: operator.eq, <span class="tk-s">"&lt;&gt;"</span>: operator.ne, <span class="tk-s">"&lt;"</span>: operator.lt,
+           <span class="tk-s">"&lt;="</span>: operator.le, <span class="tk-s">"&gt;"</span>: operator.gt, <span class="tk-s">"&gt;="</span>: operator.ge}
+COUNT = {<span class="tk-s">"+"</span>: operator.add, <span class="tk-s">"-"</span>: operator.sub, <span class="tk-s">"*"</span>: operator.mul,
+         <span class="tk-s">"/"</span>: divide, <span class="tk-s">"%"</span>: <span class="tk-k">lambda</span> a, b: a - b * divide(a, b)}
+FUNCTIONS = {                      <span class="tk-c"># name: types that go in, type, function</span>
+    <span class="tk-s">"lower"</span>: ([TEXT], TEXT, str.lower),
+    <span class="tk-s">"upper"</span>: ([TEXT], TEXT, str.upper),
+    <span class="tk-s">"length"</span>: ([TEXT], INTEGER, len),
+    <span class="tk-s">"like"</span>: ([TEXT, TEXT], BOOLEAN, like),
+}
+</code></pre></div>
+<p>Look at <code>both</code>. <code>false AND unknown</code> is false, whatever the unknown part turns out to be. <code>true AND unknown</code> is unknown.</p>
+<p><code>divide</code> cuts off the fraction when both numbers are whole, as SQL wants. Python’s <code>//</code> always rounds down, which would give the wrong answer for <code>-7 / 2</code>.</p>
+<div class="excerpt"><header><span><b>expressions.py</b> <span class="do">Add to the end</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="expressions.py: Add to the end"><code data-code><span class="tk-k">class</span> Compiler:
+    <span class="tk-k">def</span> __init__(self, columns=()):
+        self.columns = columns     <span class="tk-c"># a list of Visible, one per value of a row</span>
+
+    <span class="tk-k">def</span> compile(self, tree):
+        kind = type(tree).__name__.lower()
+        <span class="tk-k">return</span> getattr(self, <span class="tk-s">"compile_"</span> + kind)(tree)
+
+    <span class="tk-k">def</span> condition(self, tree, where):
+        <span class="tk-s">"""An expression that has to be true or false."""</span>
+        typed = self.adapt(self.compile(tree), BOOLEAN)
+        <span class="tk-k">if</span> typed.type != BOOLEAN:
+            <span class="tk-k">raise</span> DatabaseError(<span class="tk-s">"42804"</span>, <span class="tk-s">f"</span><span class="tk-s">argument of </span>{where}<span class="tk-s"> must be type </span><span class="tk-s">"</span>
+                                <span class="tk-s">f"</span><span class="tk-s">boolean, not type </span>{typed.type.name}<span class="tk-s">"</span>)
+        <span class="tk-k">return</span> typed.run
+
+    <span class="tk-k">def</span> adapt(self, typed, type_):
+        <span class="tk-s">"""Quoted text takes the type that is needed. Numbers may grow."""</span>
+        <span class="tk-k">if</span> typed.type == UNKNOWN:
+            text = typed.run(())
+            value = <span class="tk-k">None</span> <span class="tk-k">if</span> text <span class="tk-k">is</span> <span class="tk-k">None</span> <span class="tk-k">else</span> from_text(type_, text)
+            <span class="tk-k">return</span> Typed(<span class="tk-k">lambda</span> row: value, type_)
+        <span class="tk-k">if</span> typed.type <span class="tk-k">in</span> NUMBERS <span class="tk-k">and</span> type_ <span class="tk-k">in</span> NUMBERS:
+            <span class="tk-k">if</span> NUMBERS.index(typed.type) &lt; NUMBERS.index(type_):
+                <span class="tk-k">return</span> self.convert(typed, type_)
+        <span class="tk-k">return</span> typed
+
+    <span class="tk-k">def</span> convert(self, typed, type_):
+        <span class="tk-s">"""Turn a value into another type, or say that it is impossible."""</span>
+        old = typed.type
+        <span class="tk-k">if</span> old == type_:
+            <span class="tk-k">return</span> typed
+        <span class="tk-k">if</span> old == UNKNOWN:
+            <span class="tk-k">return</span> self.adapt(typed, type_)
+        <span class="tk-k">if</span> type_ == TEXT <span class="tk-k">and</span> old == BOOLEAN:
+            change = <span class="tk-k">lambda</span> value: <span class="tk-s">"true"</span> <span class="tk-k">if</span> value <span class="tk-k">else</span> <span class="tk-s">"false"</span>
+        <span class="tk-k">elif</span> type_ == TEXT:
+            change = <span class="tk-k">lambda</span> value: to_text(old, value)
+        <span class="tk-k">elif</span> old == TEXT:
+            change = <span class="tk-k">lambda</span> value: from_text(type_, value)
+        <span class="tk-k">elif</span> old <span class="tk-k">in</span> NUMBERS <span class="tk-k">and</span> type_ == DOUBLE:
+            change = float
+        <span class="tk-k">elif</span> old <span class="tk-k">in</span> NUMBERS <span class="tk-k">and</span> type_ <span class="tk-k">in</span> NUMBERS:
+            change = <span class="tk-k">lambda</span> value: fit(type_, round(value))
+        <span class="tk-k">else</span>:
+            <span class="tk-k">raise</span> DatabaseError(
+                <span class="tk-s">"42846"</span>, <span class="tk-s">f"</span><span class="tk-s">cannot cast type </span>{old.name}<span class="tk-s"> to </span>{type_.name}<span class="tk-s">"</span>)
+        <span class="tk-k">return</span> Typed(strict(change, typed.run), type_)
+
+    <span class="tk-k">def</span> compile_constant(self, tree):
+        value = tree.value
+        <span class="tk-k">return</span> Typed(<span class="tk-k">lambda</span> row: value, tree.type)
+
+    <span class="tk-k">def</span> compile_column(self, tree):
+        found = [i <span class="tk-k">for</span> i, column <span class="tk-k">in</span> enumerate(self.columns)
+                 <span class="tk-k">if</span> column.name == tree.name
+                 <span class="tk-k">and</span> tree.table <span class="tk-k">in</span> (<span class="tk-k">None</span>, column.table)]
+        <span class="tk-k">if</span> <span class="tk-k">not</span> found:
+            <span class="tk-k">raise</span> DatabaseError(
+                <span class="tk-s">"42703"</span>, <span class="tk-s">f'</span><span class="tk-s">column "</span>{tree.name}<span class="tk-s">" does not exist</span><span class="tk-s">'</span>)
+        <span class="tk-k">if</span> len(found) &gt; 1:
+            <span class="tk-k">raise</span> DatabaseError(
+                <span class="tk-s">"42702"</span>, <span class="tk-s">f'</span><span class="tk-s">column reference "</span>{tree.name}<span class="tk-s">" is ambiguous</span><span class="tk-s">'</span>)
+        <span class="tk-k">return</span> Typed(operator.itemgetter(found[0]),
+                     self.columns[found[0]].type)
+
+    <span class="tk-k">def</span> compile_cast(self, tree):
+        <span class="tk-k">return</span> self.convert(self.compile(tree.value), tree.type)
+
+    <span class="tk-k">def</span> compile_star(self, tree):
+        <span class="tk-k">raise</span> DatabaseError(<span class="tk-s">"42601"</span>, <span class="tk-s">"* is not possible here"</span>)
+</code></pre></div>
+<p>Every <code>compile_</code> method gives back a function and its type. <code>compile_column</code> finds out once at which position the column is, and <code>itemgetter</code> picks that position from each row.</p>
+<p>The last method handles operators and functions:</p>
+<div class="excerpt"><header><span><b>expressions.py</b> <span class="do">Add to the class Compiler</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="expressions.py: Add to the class Compiler"><span class="ctx">class Compiler:
+    ...
+</span><code data-code>    <span class="tk-k">def</span> compile_call(self, tree):
+        name = tree.name
+        <span class="tk-k">if</span> name <span class="tk-k">in</span> (<span class="tk-s">"and"</span>, <span class="tk-s">"or"</span>, <span class="tk-s">"not"</span>):
+            parts = [self.condition(arg, name.upper()) <span class="tk-k">for</span> arg <span class="tk-k">in</span> tree.args]
+            join = {<span class="tk-s">"and"</span>: both, <span class="tk-s">"or"</span>: either}.get(name)
+            run = join(*parts) <span class="tk-k">if</span> join <span class="tk-k">else</span> strict(operator.not_, *parts)
+            <span class="tk-k">return</span> Typed(run, BOOLEAN)
+        parts = [self.compile(arg) <span class="tk-k">for</span> arg <span class="tk-k">in</span> tree.args]
+        <span class="tk-k">if</span> name == <span class="tk-s">"is null"</span>:
+            run = parts[0].run
+            <span class="tk-k">return</span> Typed(<span class="tk-k">lambda</span> row: run(row) <span class="tk-k">is</span> <span class="tk-k">None</span>, BOOLEAN)
+        <span class="tk-k">if</span> name <span class="tk-k">in</span> COMPARE:
+            a, b = self.alike(name, parts)
+            <span class="tk-k">return</span> Typed(strict(COMPARE[name], a.run, b.run), BOOLEAN)
+        <span class="tk-k">if</span> name == <span class="tk-s">"coalesce"</span> <span class="tk-k">and</span> parts:
+            parts = self.alike(name, parts)
+            runs = [part.run <span class="tk-k">for</span> part <span class="tk-k">in</span> parts]
+            <span class="tk-k">return</span> Typed(<span class="tk-k">lambda</span> row: next(
+                (v <span class="tk-k">for</span> run <span class="tk-k">in</span> runs <span class="tk-k">if</span> (v := run(row)) <span class="tk-k">is</span> <span class="tk-k">not</span> <span class="tk-k">None</span>), <span class="tk-k">None</span>),
+                parts[0].type)
+        <span class="tk-k">if</span> name <span class="tk-k">in</span> (<span class="tk-s">"+"</span>, <span class="tk-s">"-"</span>) <span class="tk-k">and</span> parts[0].type == DATE:
+            <span class="tk-k">return</span> self.days(name, parts)
+        <span class="tk-k">if</span> name <span class="tk-k">in</span> COUNT <span class="tk-k">or</span> name <span class="tk-k">in</span> (<span class="tk-s">"minus"</span>, <span class="tk-s">"abs"</span>):
+            <span class="tk-k">return</span> self.count(name, parts)
+        <span class="tk-k">if</span> name == <span class="tk-s">"||"</span>:
+            parts = [self.convert(part, TEXT) <span class="tk-k">for</span> part <span class="tk-k">in</span> parts]
+            run = strict(operator.add, *(part.run <span class="tk-k">for</span> part <span class="tk-k">in</span> parts))
+            <span class="tk-k">return</span> Typed(run, TEXT)
+        <span class="tk-k">if</span> name <span class="tk-k">in</span> FUNCTIONS:
+            wanted, result, function = FUNCTIONS[name]
+            <span class="tk-k">if</span> len(wanted) == len(parts):
+                parts = [self.adapt(*pair) <span class="tk-k">for</span> pair <span class="tk-k">in</span> zip(parts, wanted)]
+                <span class="tk-k">if</span> [part.type <span class="tk-k">for</span> part <span class="tk-k">in</span> parts] == wanted:
+                    <span class="tk-k">return</span> Typed(strict(function, *(p.run <span class="tk-k">for</span> p <span class="tk-k">in</span> parts)),
+                                 result)
+        self.no_such(name, parts)
+
+    <span class="tk-k">def</span> no_such(self, name, parts):
+        types = [part.type.name <span class="tk-k">for</span> part <span class="tk-k">in</span> parts]
+        <span class="tk-k">if</span> name.isidentifier() <span class="tk-k">and</span> name != <span class="tk-s">"like"</span>:
+            <span class="tk-k">raise</span> DatabaseError(<span class="tk-s">"42883"</span>, <span class="tk-s">"function "</span>
+                                <span class="tk-s">f"</span>{name}<span class="tk-s">(</span>{<span class="tk-s">', '</span>.join(types)}<span class="tk-s">) does not exist</span><span class="tk-s">"</span>)
+        <span class="tk-k">raise</span> DatabaseError(<span class="tk-s">"42883"</span>, <span class="tk-s">"operator does not exist: "</span>
+                            + <span class="tk-s">f"</span><span class="tk-s"> </span>{name}<span class="tk-s"> </span><span class="tk-s">"</span>.join(types))
+
+    <span class="tk-k">def</span> alike(self, name, parts):
+        <span class="tk-s">"""Bring all parts to one type, or complain."""</span>
+        known = [part.type <span class="tk-k">for</span> part <span class="tk-k">in</span> parts <span class="tk-k">if</span> part.type != UNKNOWN]
+        type_ = known[0] <span class="tk-k">if</span> known <span class="tk-k">else</span> TEXT
+        <span class="tk-k">if</span> all(t <span class="tk-k">in</span> NUMBERS <span class="tk-k">for</span> t <span class="tk-k">in</span> known) <span class="tk-k">and</span> known:
+            type_ = max(known, key=NUMBERS.index)
+        parts = [self.adapt(part, type_) <span class="tk-k">for</span> part <span class="tk-k">in</span> parts]
+        <span class="tk-k">if</span> any(part.type != type_ <span class="tk-k">for</span> part <span class="tk-k">in</span> parts):
+            self.no_such(name, parts)
+        <span class="tk-k">return</span> parts
+
+    <span class="tk-k">def</span> count(self, name, parts):
+        <span class="tk-s">"""Arithmetic. The result has the larger type of the two."""</span>
+        parts = self.alike(name, parts)
+        type_ = parts[0].type
+        <span class="tk-k">if</span> type_ <span class="tk-k">not</span> <span class="tk-k">in</span> NUMBERS:
+            self.no_such(name, parts)
+        function = {<span class="tk-s">"minus"</span>: operator.neg, <span class="tk-s">"abs"</span>: abs}.get(name)
+        function = function <span class="tk-k">or</span> COUNT[name]
+        <span class="tk-k">return</span> Typed(strict(<span class="tk-k">lambda</span> *values: fit(type_, function(*values)),
+                            *(part.run <span class="tk-k">for</span> part <span class="tk-k">in</span> parts)), type_)
+
+    <span class="tk-k">def</span> days(self, name, parts):
+        <span class="tk-s">"""A date plus or minus days, or the days between two dates."""</span>
+        day, other = parts[0], parts[1]
+        <span class="tk-k">if</span> other.type == UNKNOWN:
+            other = self.adapt(other, DATE <span class="tk-k">if</span> name == <span class="tk-s">"-"</span> <span class="tk-k">else</span> INTEGER)
+        <span class="tk-k">if</span> other.type == DATE <span class="tk-k">and</span> name == <span class="tk-s">"-"</span>:
+            <span class="tk-k">return</span> Typed(strict(<span class="tk-k">lambda</span> a, b: (a - b).days,
+                                day.run, other.run), INTEGER)
+        <span class="tk-k">if</span> other.type != INTEGER:
+            self.no_such(name, [day, other])
+        sign = 1 <span class="tk-k">if</span> name == <span class="tk-s">"+"</span> <span class="tk-k">else</span> -1
+
+        <span class="tk-k">def</span> move(a, n):
+            <span class="tk-k">try</span>:
+                <span class="tk-k">return</span> a.fromordinal(a.toordinal() + sign * n)
+            <span class="tk-k">except</span> (ValueError, OverflowError):
+                <span class="tk-k">raise</span> DatabaseError(<span class="tk-s">"22008"</span>, <span class="tk-s">"date out of range"</span>) <span class="tk-k">from</span> <span class="tk-k">None</span>
+
+        <span class="tk-k">return</span> Typed(strict(move, day.run, other.run), DATE)
+</code></pre></div>
+<h2 id="step-8-tables"><span class="step">Step 8</span>Tables</h2>
+<p>A table is a heap together with the names and types of its columns.</p>
+<div class="excerpt"><header><span><b>table.py</b> <span class="do">New file</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="table.py: New file"><code data-code><span class="tk-s">"""A table: a heap whose records are rows."""</span>
+<span class="tk-k">from</span> errors <span class="tk-k">import</span> DatabaseError
+<span class="tk-k">from</span> expressions <span class="tk-k">import</span> Visible
+<span class="tk-k">from</span> heap <span class="tk-k">import</span> Heap
+<span class="tk-k">from</span> values <span class="tk-k">import</span> Layout, Type
+
+TID = Type(<span class="tk-s">"tid"</span>, 27, 6)           <span class="tk-c"># the type of a row's address</span>
+
+
+<span class="tk-k">class</span> Table:
+    <span class="tk-k">def</span> __init__(self, number, name, fields, file):
+        self.number, self.name, self.fields = number, name, fields
+        self.types = [field.type <span class="tk-k">for</span> field <span class="tk-k">in</span> fields]
+        self.layout = Layout(self.types)
+        self.heap = Heap(file)
+
+    <span class="tk-k">def</span> columns(self, alias=<span class="tk-k">None</span>):
+        <span class="tk-s">"""What a row of this table looks like to an expression."""</span>
+        alias = alias <span class="tk-k">or</span> self.name
+        <span class="tk-k">return</span> [Visible(alias, field.name, field.type)
+                <span class="tk-k">for</span> field <span class="tk-k">in</span> self.fields] + [
+                Visible(alias, <span class="tk-s">"ctid"</span>, TID, hidden=<span class="tk-k">True</span>)]
+
+    <span class="tk-k">def</span> check(self, row):
+        <span class="tk-k">for</span> field, value <span class="tk-k">in</span> zip(self.fields, row):
+            <span class="tk-k">if</span> value <span class="tk-k">is</span> <span class="tk-k">None</span> <span class="tk-k">and</span> field.required:
+                <span class="tk-k">raise</span> DatabaseError(
+                    <span class="tk-s">"23502"</span>, <span class="tk-s">f'</span><span class="tk-s">null value in column "</span>{field.name}<span class="tk-s">" of relation</span><span class="tk-s">'</span>
+                    <span class="tk-s">f'</span><span class="tk-s"> "</span>{self.name}<span class="tk-s">" violates not-null constraint</span><span class="tk-s">'</span>)
+
+    <span class="tk-k">def</span> insert(self, row):
+        self.check(row)
+        <span class="tk-k">return</span> self.heap.insert(self.layout.encode(row))
+
+    <span class="tk-k">def</span> scan(self):
+        <span class="tk-s">"""Every row, with its place at the end."""</span>
+        <span class="tk-k">for</span> place, record <span class="tk-k">in</span> self.heap.scan():
+            <span class="tk-k">yield</span> self.layout.decode(record) + (place,)
+</code></pre></div>
+<p>Each row carries its own address in a hidden column with the name <code>ctid</code>. <code>SELECT *</code> leaves it out, and <code>SELECT ctid</code> shows it. You will need it to change rows.</p>
+<p>The database has to remember its tables when it is restarted. The list of tables is called the <em>catalog</em>. Where should it live? In a heap, of course. You already have one that works.</p>
+<div class="excerpt"><header><span><b>catalog.py</b> <span class="do">New file</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="catalog.py: New file"><code data-code><span class="tk-s">"""The catalog: which tables there are. It lives in a heap itself."""</span>
+<span class="tk-k">import</span> json
+
+<span class="tk-k">from</span> errors <span class="tk-k">import</span> DatabaseError
+<span class="tk-k">from</span> heap <span class="tk-k">import</span> Heap
+<span class="tk-k">from</span> sql <span class="tk-k">import</span> Field
+<span class="tk-k">from</span> table <span class="tk-k">import</span> Table
+<span class="tk-k">from</span> values <span class="tk-k">import</span> INTEGER, TEXT, TYPES, Layout
+
+ENTRY = Layout([INTEGER, TEXT, TEXT])  <span class="tk-c"># number, kind, details as JSON</span>
+
+
+<span class="tk-k">class</span> Catalog:
+    <span class="tk-k">def</span> __init__(self, pool):
+        self.pool = pool
+        self.heap = Heap(pool.open(<span class="tk-s">"catalog.db"</span>))
+        self.tables = {}           <span class="tk-c"># name -&gt; Table</span>
+        self.places = {}           <span class="tk-c"># number -&gt; where its entry is</span>
+        self.next = 1
+        entries = [ENTRY.decode(record) + (place,)
+                   <span class="tk-k">for</span> place, record <span class="tk-k">in</span> self.heap.scan()]
+        <span class="tk-k">for</span> number, kind, details, place <span class="tk-k">in</span> sorted(entries):
+            self.places[number] = place
+            self.next = number + 1
+            getattr(self, <span class="tk-s">"load_"</span> + kind)(number, json.loads(details))
+
+    <span class="tk-k">def</span> remember(self, kind, details):
+        <span class="tk-s">"""Write an entry and give it a number that nobody had before."""</span>
+        number, self.next = self.next, self.next + 1
+        entry = ENTRY.encode((number, kind, json.dumps(details)))
+        self.places[number] = self.heap.insert(entry)
+        getattr(self, <span class="tk-s">"load_"</span> + kind)(number, details)
+        <span class="tk-k">return</span> number
+
+    <span class="tk-k">def</span> forget(self, number):
+        self.heap.delete(self.places.pop(number))
+
+    <span class="tk-k">def</span> load_table(self, number, details):
+        fields = [Field(name, TYPES[type_], required)
+                  <span class="tk-k">for</span> name, type_, required <span class="tk-k">in</span> details[<span class="tk-s">"fields"</span>]]
+        self.tables[details[<span class="tk-s">"name"</span>]] = Table(
+            number, details[<span class="tk-s">"name"</span>], fields, self.pool.open(<span class="tk-s">f"</span>{number}<span class="tk-s">.db</span><span class="tk-s">"</span>))
+
+    <span class="tk-k">def</span> create_table(self, name, fields):
+        <span class="tk-k">if</span> name <span class="tk-k">in</span> self.tables:
+            <span class="tk-k">raise</span> DatabaseError(<span class="tk-s">"42P07"</span>, <span class="tk-s">f'</span><span class="tk-s">relation "</span>{name}<span class="tk-s">" already exists</span><span class="tk-s">'</span>)
+        names = [field.name <span class="tk-k">for</span> field <span class="tk-k">in</span> fields]
+        <span class="tk-k">if</span> len(names) &gt; 64:
+            <span class="tk-k">raise</span> DatabaseError(<span class="tk-s">"54011"</span>, <span class="tk-s">"a table can have 64 columns"</span>)
+        <span class="tk-k">for</span> field <span class="tk-k">in</span> names:
+            <span class="tk-k">if</span> names.count(field) &gt; 1:
+                <span class="tk-k">raise</span> DatabaseError(
+                    <span class="tk-s">"42701"</span>, <span class="tk-s">f'</span><span class="tk-s">column "</span>{field}<span class="tk-s">" specified more than once</span><span class="tk-s">'</span>)
+        self.remember(<span class="tk-s">"table"</span>, {<span class="tk-s">"name"</span>: name, <span class="tk-s">"fields"</span>: [
+            (field.name, field.type.name, field.required)
+            <span class="tk-k">for</span> field <span class="tk-k">in</span> fields]})
+
+    <span class="tk-k">def</span> table(self, name):
+        <span class="tk-k">if</span> name <span class="tk-k">not</span> <span class="tk-k">in</span> self.tables:
+            <span class="tk-k">raise</span> DatabaseError(<span class="tk-s">"42P01"</span>, <span class="tk-s">f'</span><span class="tk-s">relation "</span>{name}<span class="tk-s">" does not exist</span><span class="tk-s">'</span>)
+        <span class="tk-k">return</span> self.tables[name]
+
+    <span class="tk-k">def</span> drop_table(self, name):
+        table = self.table(name)
+        self.forget(table.number)
+        <span class="tk-k">del</span> self.tables[name]
+        self.pool.drop(<span class="tk-s">f"</span>{table.number}<span class="tk-s">.db</span><span class="tk-s">"</span>)
+</code></pre></div>
+<div class="excerpt"><header><span><b>pool.py</b> <span class="do">Add to the class Pool</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="pool.py: Add to the class Pool"><span class="ctx">class Pool:
+    ...
+</span><code data-code>    <span class="tk-k">def</span> drop(self, name):
+        <span class="tk-s">"""Forget a file and delete it."""</span>
+        <span class="tk-k">for</span> key <span class="tk-k">in</span> [key <span class="tk-k">for</span> key <span class="tk-k">in</span> self.frames <span class="tk-k">if</span> key[0] == name]:
+            <span class="tk-k">del</span> self.frames[key]
+        self.clock = deque(key <span class="tk-k">for</span> key <span class="tk-k">in</span> self.clock <span class="tk-k">if</span> key[0] != name)
+        self.files.pop(name).disk.close()
+        os.remove(os.path.join(self.folder, name))
+</code></pre></div>
+<p>A file is named after the table’s number and not after its name. A new table with an old name can never pick up old data by accident.</p>
+<h2 id="step-9-put-it-together"><span class="step">Step 9</span>Put it together</h2>
+<div class="excerpt"><header><span><b>database.py</b> <span class="do">Replace the whole file</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="database.py: Replace the whole file"><code data-code><span class="tk-s">"""The database: a query goes in, results come out."""</span>
+<span class="tk-k">import</span> os
+<span class="tk-k">import</span> threading
+<span class="tk-k">from</span> typing <span class="tk-k">import</span> NamedTuple
+
+<span class="tk-k">from</span> catalog <span class="tk-k">import</span> Catalog
+<span class="tk-k">from</span> errors <span class="tk-k">import</span> DatabaseError
+<span class="tk-k">from</span> expressions <span class="tk-k">import</span> Compiler
+<span class="tk-k">from</span> pool <span class="tk-k">import</span> Pool
+<span class="tk-k">from</span> sql <span class="tk-k">import</span> Column, Item, Parser, Star
+<span class="tk-k">from</span> values <span class="tk-k">import</span> NUMBERS, TEXT, UNKNOWN
+
+FORMAT = 4                         <span class="tk-c"># changes when old data files are no use</span>
+
+
+<span class="tk-k">class</span> Result(NamedTuple):
+    tag: str                       <span class="tk-c"># what was done, such as SELECT 1</span>
+    columns: list = ()             <span class="tk-c"># pairs of a name and a type</span>
+    rows: list = ()                <span class="tk-c"># each row is a list of values</span>
+
+
+<span class="tk-k">def</span> check_format(folder):
+    <span class="tk-s">"""Do not touch data that another chapter wrote in another way."""</span>
+    path = os.path.join(folder, <span class="tk-s">"format"</span>)
+    <span class="tk-k">if</span> <span class="tk-k">not</span> os.path.exists(path):
+        <span class="tk-k">with</span> open(path, <span class="tk-s">"w"</span>) <span class="tk-k">as</span> file:
+            file.write(str(FORMAT))
+    <span class="tk-k">with</span> open(path) <span class="tk-k">as</span> file:
+        <span class="tk-k">if</span> file.read() != str(FORMAT):
+            <span class="tk-k">raise</span> SystemExit(<span class="tk-s">f"</span><span class="tk-s">The folder </span>{folder}<span class="tk-s"> was made by the code of </span><span class="tk-s">"</span>
+                             <span class="tk-s">"another chapter. Delete it and start again."</span>)
+
+
+<span class="tk-k">class</span> Database:
+    <span class="tk-k">def</span> __init__(self, folder, pages=1024):
+        self.pool = Pool(folder, pages)
+        check_format(folder)
+        self.catalog = Catalog(self.pool)
+        self.lock = threading.RLock()
+
+    <span class="tk-k">def</span> close(self):
+        <span class="tk-k">with</span> self.lock:
+            self.pool.close()
+
+    <span class="tk-k">def</span> run(self, sql):
+        <span class="tk-s">"""Give one result for every statement in `sql`."""</span>
+        <span class="tk-k">for</span> statement <span class="tk-k">in</span> Parser(sql).statements():
+            <span class="tk-k">with</span> self.lock:
+                result = self.execute(statement)
+            <span class="tk-k">yield</span> result
+
+    <span class="tk-k">def</span> execute(self, statement):
+        kind = type(statement).__name__.lower()
+        <span class="tk-k">return</span> getattr(self, <span class="tk-s">"run_"</span> + kind)(statement)
+
+    <span class="tk-k">def</span> run_createtable(self, statement):
+        self.catalog.create_table(statement.name, statement.fields)
+        <span class="tk-k">return</span> Result(<span class="tk-s">"CREATE TABLE"</span>)
+
+    <span class="tk-k">def</span> run_droptable(self, statement):
+        self.catalog.drop_table(statement.name)
+        <span class="tk-k">return</span> Result(<span class="tk-s">"DROP TABLE"</span>)
+</code></pre></div>
+<p>The lock makes sure that only one statement works on the pages at a time. The threads from chapter 1 would otherwise change the same page together and ruin it. It is a crude solution, and chapter 11 has more to say about it.</p>
+<div class="excerpt"><header><span><b>database.py</b> <span class="do">Add to the class Database</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="database.py: Add to the class Database"><span class="ctx">class Database:
+    ...
+</span><code data-code>    <span class="tk-k">def</span> run_insert(self, statement):
+        table = self.catalog.table(statement.table)
+        names = [field.name <span class="tk-k">for</span> field <span class="tk-k">in</span> table.fields]
+        chosen = statement.names <span class="tk-k">or</span> names
+        <span class="tk-k">for</span> name <span class="tk-k">in</span> chosen:
+            <span class="tk-k">if</span> name <span class="tk-k">not</span> <span class="tk-k">in</span> names:
+                <span class="tk-k">raise</span> DatabaseError(<span class="tk-s">"42703"</span>, <span class="tk-s">f'</span><span class="tk-s">column "</span>{name}<span class="tk-s">" of relation </span><span class="tk-s">'</span>
+                                    <span class="tk-s">f'</span><span class="tk-s">"</span>{table.name}<span class="tk-s">" does not exist</span><span class="tk-s">'</span>)
+        rows = [self.new_row(table, chosen, row) <span class="tk-k">for</span> row <span class="tk-k">in</span> statement.rows]
+        <span class="tk-k">for</span> row <span class="tk-k">in</span> rows:
+            table.insert(row)
+        <span class="tk-k">return</span> Result(<span class="tk-s">f"</span><span class="tk-s">INSERT 0 </span>{len(rows)}<span class="tk-s">"</span>)
+
+    <span class="tk-k">def</span> new_row(self, table, chosen, trees):
+        <span class="tk-k">if</span> len(trees) &gt; len(chosen):
+            <span class="tk-k">raise</span> DatabaseError(
+                <span class="tk-s">"42601"</span>, <span class="tk-s">"INSERT has more expressions than target columns"</span>)
+        given = dict(zip(chosen, trees))
+        <span class="tk-k">return</span> tuple(assign(Compiler(), field, given[field.name]).run(())
+                     <span class="tk-k">if</span> field.name <span class="tk-k">in</span> given <span class="tk-k">else</span> <span class="tk-k">None</span>
+                     <span class="tk-k">for</span> field <span class="tk-k">in</span> table.fields)
+
+    <span class="tk-k">def</span> run_select(self, select):
+        table = select.table <span class="tk-k">and</span> self.catalog.table(select.table)
+        columns = table.columns() <span class="tk-k">if</span> table <span class="tk-k">else</span> []
+        compiler = Compiler(columns)
+        items = expand(select.items, columns)
+        outputs = [compiler.compile(item.tree) <span class="tk-k">for</span> item <span class="tk-k">in</span> items]
+        rows = table.scan() <span class="tk-k">if</span> table <span class="tk-k">else</span> [()]
+        <span class="tk-k">if</span> select.where:
+            keep = compiler.condition(select.where, <span class="tk-s">"WHERE"</span>)
+            rows = (row <span class="tk-k">for</span> row <span class="tk-k">in</span> rows <span class="tk-k">if</span> keep(row) <span class="tk-k">is</span> <span class="tk-k">True</span>)
+        rows = [[output.run(row) <span class="tk-k">for</span> output <span class="tk-k">in</span> outputs] <span class="tk-k">for</span> row <span class="tk-k">in</span> rows]
+        <span class="tk-k">return</span> Result(<span class="tk-s">f"</span><span class="tk-s">SELECT </span>{len(rows)}<span class="tk-s">"</span>, header(items, outputs), rows)
+</code></pre></div>
+<div class="excerpt"><header><span><b>database.py</b> <span class="do">Add to the end</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="database.py: Add to the end"><code data-code><span class="tk-k">def</span> assign(compiler, field, tree):
+    <span class="tk-s">"""An expression whose value will be stored in this column."""</span>
+    typed = compiler.compile(tree)
+    fine = typed.type <span class="tk-k">in</span> (field.type, UNKNOWN) <span class="tk-k">or</span> field.type == TEXT <span class="tk-k">or</span> (
+        typed.type <span class="tk-k">in</span> NUMBERS <span class="tk-k">and</span> field.type <span class="tk-k">in</span> NUMBERS)
+    <span class="tk-k">if</span> <span class="tk-k">not</span> fine:
+        <span class="tk-k">raise</span> DatabaseError(
+            <span class="tk-s">"42804"</span>, <span class="tk-s">f'</span><span class="tk-s">column "</span>{field.name}<span class="tk-s">" is of type </span>{field.type.name}<span class="tk-s"> </span><span class="tk-s">'</span>
+            <span class="tk-s">f"</span><span class="tk-s">but expression is of type </span>{typed.type.name}<span class="tk-s">"</span>)
+    <span class="tk-k">return</span> compiler.convert(typed, field.type)
+
+
+<span class="tk-k">def</span> expand(items, columns):
+    <span class="tk-s">"""Replace * by the columns it stands for."""</span>
+    found = []
+    <span class="tk-k">for</span> item <span class="tk-k">in</span> items:
+        <span class="tk-k">if</span> isinstance(item.tree, Star):
+            found += [Item(Column(c.name, c.table), c.name)
+                      <span class="tk-k">for</span> c <span class="tk-k">in</span> columns <span class="tk-k">if</span> <span class="tk-k">not</span> c.hidden]
+        <span class="tk-k">else</span>:
+            found.append(item)
+    <span class="tk-k">return</span> found
+
+
+<span class="tk-k">def</span> header(items, outputs):
+    <span class="tk-k">return</span> [(item.name, TEXT <span class="tk-k">if</span> output.type == UNKNOWN <span class="tk-k">else</span> output.type)
+            <span class="tk-k">for</span> item, output <span class="tk-k">in</span> zip(items, outputs)]
+</code></pre></div>
+<p>And the start:</p>
+<div class="excerpt"><header><span><b>main.py</b> <span class="do">Replace the whole file</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="main.py: Replace the whole file"><code data-code><span class="tk-s">"""Starts the database: python main.py --port 5433 --dir data"""</span>
+<span class="tk-k">import</span> argparse
+<span class="tk-k">import</span> signal
+
+<span class="tk-k">from</span> database <span class="tk-k">import</span> Database
+<span class="tk-k">from</span> server <span class="tk-k">import</span> serve
+
+
+<span class="tk-k">def</span> add_options(parser):
+    parser.add_argument(<span class="tk-s">"--port"</span>, type=int, default=5433)
+    parser.add_argument(<span class="tk-s">"--dir"</span>, default=<span class="tk-s">"data"</span>,
+                        help=<span class="tk-s">"the folder that holds the data"</span>)
+    parser.add_argument(<span class="tk-s">"--pages"</span>, type=int, default=1024,
+                        help=<span class="tk-s">"pages of 8 KB to keep in memory"</span>)
+
+
+<span class="tk-k">def</span> stop(*_):
+    <span class="tk-k">raise</span> KeyboardInterrupt
+
+
+<span class="tk-k">if</span> __name__ == <span class="tk-s">"__main__"</span>:
+    parser = argparse.ArgumentParser()
+    add_options(parser)
+    options = parser.parse_args()
+    <span class="tk-k">for</span> name <span class="tk-k">in</span> (<span class="tk-s">"SIGTERM"</span>, <span class="tk-s">"SIGBREAK"</span>):       <span class="tk-c"># other ways to say stop</span>
+        <span class="tk-k">if</span> hasattr(signal, name):
+            signal.signal(getattr(signal, name), stop)
+    database = Database(options.dir, options.pages)
+    <span class="tk-k">try</span>:
+        serve(database, options.port)
+    <span class="tk-k">except</span> KeyboardInterrupt:
+        <span class="tk-k">pass</span>
+    <span class="tk-k">finally</span>:
+        database.close()
+</code></pre></div>
+<p><code>close</code> writes the changed pages to the disk. It has to run however the server is asked to stop. Ctrl+C is one way. The checker uses another, called <code>SIGTERM</code> on macOS and Linux and <code>SIGBREAK</code> on Windows.</p>
+<h2 id="see-it-work">See it work</h2>
+<p>Start your server and connect:</p>
+<div class="excerpt is-plain"><pre tabindex="0" role="region" aria-label="Terminal"><code data-code>nightowl=&gt; CREATE TABLE orders (id integer, buyer text NOT NULL, price integer, paid boolean, day date);
+CREATE TABLE
+nightowl=&gt; INSERT INTO orders VALUES (1, 'Ana', 4500, true, '2027-05-14'), (2, 'Bo', 3200, false, '2027-05-14'), (3, 'Cy', NULL, false, NULL);
+INSERT 0 3
+nightowl=&gt; SELECT buyer, price / 100 AS euros, day + 1 AS next_day FROM orders WHERE NOT paid;
+ buyer | euros |  next_day
+-------+-------+------------
+ Bo    |    32 | 2027-05-15
+ Cy    |       |
+(2 rows)
+
+nightowl=&gt; SELECT * FROM orders WHERE price &lt; 4000 OR price &gt;= 4000;
+ id | buyer | price | paid |    day
+----+-------+-------+------+------------
+  1 | Ana   |  4500 | t    | 2027-05-14
+  2 | Bo    |  3200 | f    | 2027-05-14
+(2 rows)
+</code></pre></div>
+<p>Look at the last query again. Every price is either below 4000 or not, and still Cy is missing. Cy’s price is not known.</p>
+<p>Stop the server with Ctrl+C, start it again, and the orders are still there.</p>
+<div class="excerpt is-plain"><pre tabindex="0" role="region" aria-label="Terminal"><code data-code>python check.py 4
+</code></pre></div>
+<h2 id="common-traps">Common traps</h2>
+<div class="trap"><p><strong><code>= NULL</code> finds nothing.</strong> The answer to <code>price = NULL</code> is always unknown. Write <code>price IS NULL</code>.</p></div>
+<div class="trap"><p><strong>Text in double quotes.</strong> In SQL, <code>'Ana'</code> is a text and <code>"Ana"</code> is the name of a column. Double quotes around a value lead to the error “column does not exist”.</p></div>
+<div class="trap"><p><strong>A method that swallows a token.</strong> If an error points at the word after the real problem, some method stepped forward too early. Only <code>accept</code> and <code>expect</code> should move <code>at</code> without looking.</p></div>
+<h2 id="how-postgresql-does-it">How PostgreSQL does it</h2>
+<ul><li><strong>A generated parser.</strong> PostgreSQL’s grammar is a file of many thousand lines, from which a tool called Bison generates the parser. Yours is written by hand, and a few databases do the same.</li><li><strong>An extra stage.</strong> PostgreSQL first builds a raw tree and then checks names and types in a second pass. You do both while compiling.</li><li><strong>Exact decimals.</strong> In PostgreSQL, <code>1.5</code> is of type <code>numeric</code>, which counts exactly. Yours is a <code>double precision</code>, which is why this guide stores prices in cents.</li><li><strong>A larger catalog.</strong> PostgreSQL keeps its catalog in tables as well, with one row for every column. You can query them, and <code>\d</code> in <code>psql</code> does that. Your server does not have those tables, so <code>\d</code> gives an error.</li><li><strong>Values apart from the query.</strong> PostgreSQL’s extended protocol sends a query with gaps and the values separately. That is the best protection against the trap in step 2.</li></ul>
+<h2 id="say-it-out-loud">Say it out loud</h2>
+<div class="qa"><div class="row"><span class="lab">IN:</span><span class="q">What does a database do with a query before it touches any data?</span></div><div class="row"><span class="lab">OUT:</span><div class="a">It cuts the text into tokens and parses them into a tree that shows which parts belong together. Then it looks up the names in the catalog and checks the types. If a column does not exist, the query fails here. After that comes the planner, which decides how to get the rows.</div></div></div>
+<h2 id="test-yourself">Test yourself</h2>
+<details><summary>What is &lt;code&gt;NOT (price &gt; 100)&lt;/code&gt; when the price is NULL?</summary>
+<p>Unknown. <code>price &gt; 100</code> is unknown, and the opposite of unknown is still unknown. <code>WHERE</code> leaves the row out in both cases.</p>
+</details>
+<details><summary>Why is &lt;code&gt;10 - 4 - 3&lt;/code&gt; read as &lt;code&gt;(10 - 4) - 3&lt;/code&gt;?</summary>
+<p>After the first minus, <code>expression</code> is called with the strength of minus. The second minus is equally strong and not stronger, so the inner call stops, and the outer loop takes it.</p>
+</details>
+<details><summary>How does your database find its tables after a restart?</summary>
+<p>It scans the heap in <code>catalog.db</code>. Every record there describes one table: its number, its name and its columns. The number leads to the file.</p>
+</details>
+<div class="done"><p>Does <code>python check.py 4</code> say that all passed? Then this chapter is done. Your progress stays in this browser.</p><button class="btn" type="button" data-finish="04_sql" hidden>Mark as done</button></div>
+</div>
+</article>
+<nav class="pager measure" aria-label="Before and next"><a href="pool.html"><small>&larr; Before</small>More data than memory</a><a href="run.html"><small>Next &rarr;</small>Run a query</a></nav>
+<footer class="footer">
+<span>An independent guide, not connected to the PostgreSQL project. For learning, not for real data.</span>
+<span><a href="https://github.com/JeyaVardhan-L/Make-your-own-Database/blob/main/LICENSE">MIT license</a> · <a href="https://github.com/JeyaVardhan-L/Make-your-own-Database/issues">Report a mistake</a></span>
+</footer>
+</main>
+<script src="assets/site.js" defer></script>
+<script src="assets/figures.js" defer></script>
+</body>
+</html>

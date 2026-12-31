@@ -1,0 +1,403 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>10. Someone pulls the plug · Build a database</title>
+<meta name="description" content="Write every change down before you make it, so that no crash can take back what you promised.">
+<link rel="canonical" href="https://jeyavardhan-l.github.io/Make-your-own-Database/log.html">
+<meta property="og:title" content="10. Someone pulls the plug · Build a database">
+<meta property="og:description" content="Write every change down before you make it, so that no crash can take back what you promised.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://jeyavardhan-l.github.io/Make-your-own-Database/log.html">
+<link rel="icon" href="assets/icon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&amp;family=Source+Serif+4:ital,opsz,wght@0,8..60,400;0,8..60,500;0,8..60,600;1,8..60,400&amp;display=swap">
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to the text</a>
+<header class="topbar">
+<a class="brand" href="index.html">Build a database <span>/ field guide</span></a>
+<nav class="nav" aria-label="Main"><a href="index.html">Guide</a><a href="start.html">Start</a><a href="https://github.com/JeyaVardhan-L/Make-your-own-Database">GitHub</a></nav>
+</header>
+<main class="page" id="main">
+<div class="backbar"><a class="backlink" href="index.html#contents">&larr; Contents</a></div>
+<div class="divider">10 &middot; Someone pulls the plug</div>
+<article>
+<header class="chapter-head"><span class="num">CHAPTER 10</span><h1>Someone pulls the plug</h1><p class="lede">Write every change down before you make it, so that no crash can take back what you promised.</p></header>
+<div class="prose">
+<details class="jump"><summary>On this page</summary><ol><li><a href="#why-not-simply-save-the-pages">Why not simply save the pages?</a></li><li><a href="#write-it-down-first">Write it down first</a></li><li><a href="#step-1-really-on-the-disk">Step 1: really on the disk</a></li><li><a href="#step-2-what-goes-into-a-record">Step 2: what goes into a record</a></li><li><a href="#step-3-the-pool-keeps-the-rules">Step 3: the pool keeps the rules</a></li><li><a href="#step-4-commit">Step 4: commit</a></li><li><a href="#step-5-start-again-after-a-crash">Step 5: start again after a crash</a></li><li><a href="#step-6-files-that-come-and-go">Step 6: files that come and go</a></li><li><a href="#see-it-work">See it work</a></li><li><a href="#common-traps">Common traps</a></li><li><a href="#how-postgresql-does-it">How PostgreSQL does it</a></li><li><a href="#say-it-out-loud">Say it out loud</a></li><li><a href="#test-yourself">Test yourself</a></li></ol></details>
+<p>The shop’s server stands under a desk. On Sunday somebody vacuums around it and pulls out the plug. When the server is back, eleven orders are missing. Eleven people have paid and have a confirmation in their mailbox.</p>
+<p>You can repeat this accident. Start your server, make an order, and stop the server with force instead of Ctrl+C. The order is gone. All changes were in the buffer pool, which is memory, and a page reaches its file only when the pool needs the room or when the server stops politely.</p>
+<h2 id="why-not-simply-save-the-pages">Why not simply save the pages?</h2>
+<p>You could write every changed page to its file at each <code>COMMIT</code>. This has two problems.</p>
+<p>It is slow. One order changes a page of the table, a page of each index and the page with the transaction’s status. They are in different files, and the disk has to finish all of them before you may answer.</p>
+<p>And it is not safe. If the power fails between the second page and the third, the table has the order and the index does not. Now the database gives different answers depending on which way it looks.</p>
+<h2 id="write-it-down-first">Write it down first</h2>
+<p>Imagine a cashier with a notebook. Before touching anything, the cashier writes one line: “order 4711: seat 12, table page 3, index page 9”. The shelves can be tidied up later. After an accident, someone goes through the notebook from the last ticked line and does everything again.</p>
+<p>This notebook is the <em>log</em>. The method is called <em>write-ahead logging</em>. It has two rules:</p>
+<ol><li><strong>Before a page goes to its file, the log with its change must be on the disk.</strong></li><li><strong>Before a <code>COMMIT</code> is answered, the log up to this point must be on the disk.</strong></li></ol>
+<p>The log is a single file, and it only grows at the end. So a commit waits for one short write instead of many scattered ones.</p>
+<figure class="fig" id="plug"><span class="fig-label">FIG_020</span><div class="fig-body" data-fig="plug"><noscript>This figure needs JavaScript.</noscript></div><figcaption><b>Pull the plug</b> Go through a sale step by step, and pull the plug wherever you like.</figcaption></figure>
+<h2 id="step-1-really-on-the-disk"><span class="step">Step 1</span>Really on the disk</h2>
+<p>When a program writes to a file, the operating system says “done” long before it is. It keeps the data in its own memory and writes it out some time later. <code>os.fsync</code> waits until the disk says that it has the data.</p>
+<p>This takes time. On my laptop it is about a millisecond, which is an eternity compared with writing to memory. A database that is much faster than its disk per commit is probably cutting a corner here.</p>
+<div class="excerpt"><header><span><b>log.py</b> <span class="do">New file</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="log.py: New file"><code data-code><span class="tk-s">"""The log: every change is written here before it reaches its file."""</span>
+<span class="tk-k">import</span> os
+<span class="tk-k">import</span> struct
+<span class="tk-k">import</span> traceback
+<span class="tk-k">import</span> zlib
+
+<span class="tk-k">from</span> pages <span class="tk-k">import</span> SIZE
+
+HEAD = struct.Struct(<span class="tk-s">"!II"</span>)        <span class="tk-c"># length of a record, and its checksum</span>
+
+
+<span class="tk-k">def</span> force(file):
+    <span class="tk-s">"""Come back when the disk has everything."""</span>
+    file.flush()
+    os.fsync(file.fileno())
+
+
+<span class="tk-k">def</span> force_folder(folder):
+    <span class="tk-s">"""The same for the names of new files. Windows has no such call."""</span>
+    <span class="tk-k">if</span> os.name == <span class="tk-s">"posix"</span>:
+        handle = os.open(folder, os.O_RDONLY)
+        os.fsync(handle)
+        os.close(handle)
+
+
+<span class="tk-k">class</span> Log:
+    <span class="tk-s">"""Positions count all bytes that were ever written to the log."""</span>
+
+    <span class="tk-k">def</span> __init__(self, folder):
+        self.folder, self.file = folder, <span class="tk-k">None</span>
+        names = sorted(name <span class="tk-k">for</span> name <span class="tk-k">in</span> os.listdir(folder)
+                       <span class="tk-k">if</span> name.endswith(<span class="tk-s">".log"</span>))
+        self.start = int(names[-1][:-4]) <span class="tk-k">if</span> names <span class="tk-k">else</span> 1
+        self.end = self.flushed = self.start
+
+    <span class="tk-k">def</span> path(self):
+        <span class="tk-k">return</span> os.path.join(self.folder, <span class="tk-s">f"</span>{self.start:<span class="tk-s">020</span>}<span class="tk-s">.log</span><span class="tk-s">"</span>)
+
+    <span class="tk-k">def</span> append(self, body):
+        self.file.write(HEAD.pack(len(body), zlib.crc32(body)) + body)
+        self.end += HEAD.size + len(body)
+
+    <span class="tk-k">def</span> flush(self):
+        <span class="tk-k">if</span> self.flushed &lt; self.end:
+            <span class="tk-k">try</span>:
+                force(self.file)
+            <span class="tk-k">except</span> OSError:            <span class="tk-c"># nobody knows what is on the disk</span>
+                traceback.print_exc()
+                os._exit(1)
+            self.flushed = self.end
+
+    <span class="tk-k">def</span> records(self):
+        <span class="tk-s">"""What the file says, up to its end or the first damage."""</span>
+        <span class="tk-k">if</span> <span class="tk-k">not</span> os.path.exists(self.path()):
+            <span class="tk-k">return</span>
+        <span class="tk-k">with</span> open(self.path(), <span class="tk-s">"rb"</span>) <span class="tk-k">as</span> file:
+            <span class="tk-k">while</span> len(head := file.read(HEAD.size)) == HEAD.size:
+                size, checksum = HEAD.unpack(head)
+                body = file.read(size)
+                <span class="tk-k">if</span> <span class="tk-k">not</span> size <span class="tk-k">or</span> len(body) &lt; size <span class="tk-k">or</span> (
+                        zlib.crc32(body) != checksum):
+                    <span class="tk-k">return</span>
+                self.end += HEAD.size + size
+                self.flushed = self.end
+                <span class="tk-k">yield</span> body
+
+    <span class="tk-k">def</span> restart(self):
+        <span class="tk-s">"""Go on in a new file. The old one is not needed any more."""</span>
+        <span class="tk-k">if</span> self.file:
+            self.file.close()
+        self.start = self.end
+        self.file = open(self.path(), <span class="tk-s">"wb"</span>)
+        force(self.file)
+        force_folder(self.folder)
+        <span class="tk-k">for</span> name <span class="tk-k">in</span> os.listdir(self.folder):
+            path = os.path.join(self.folder, name)
+            <span class="tk-k">if</span> name.endswith(<span class="tk-s">".log"</span>) <span class="tk-k">and</span> path != self.path():
+                os.remove(path)
+</code></pre></div>
+<p>The last record may be damaged, because the power failed while it was being written. That is why every record has a <em>checksum</em>, a number calculated from all its bytes. If it does not fit, the record was never finished, and nobody was told that its transaction had committed. So the reader stops there and ignores the rest.</p>
+<h2 id="step-2-what-goes-into-a-record"><span class="step">Step 2</span>What goes into a record</h2>
+<p>A record describes changed pages. For each page, it holds the parts that are different now. The page is cut into 128 blocks of 64 bytes, and only the blocks that changed are written.</p>
+<div class="excerpt"><header><span><b>log.py</b> <span class="do">Add to the end</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="log.py: Add to the end"><code data-code>BLOCK = 64                         <span class="tk-c"># compare pages in pieces of this size</span>
+PART = struct.Struct(<span class="tk-s">"!BIB"</span>)       <span class="tk-c"># length of the name, page, blocks</span>
+
+
+<span class="tk-k">def</span> describe(name, n, before, after):
+    <span class="tk-s">"""The difference between two versions of a page, as bytes."""</span>
+    after = bytes(after)
+    blocks = [bytes([at // BLOCK]) + after[at:at + BLOCK]
+              <span class="tk-k">for</span> at <span class="tk-k">in</span> range(0, SIZE, BLOCK)
+              <span class="tk-k">if</span> after[at:at + BLOCK] != before[at:at + BLOCK]]
+    <span class="tk-k">return</span> <span class="tk-s">b""</span>.join([PART.pack(len(name), n, len(blocks)), name.encode(),
+                     *blocks])
+
+
+<span class="tk-k">def</span> changes(body):
+    <span class="tk-s">"""The opposite: file, page, position and new bytes of each block."""</span>
+    at = 0
+    <span class="tk-k">while</span> at &lt; len(body):
+        size, n, count = PART.unpack_from(body, at)
+        start = at + PART.size + size
+        name = body[at + PART.size:start].decode()
+        at = start + count * (BLOCK + 1)
+        <span class="tk-k">for</span> i <span class="tk-k">in</span> range(start, at, BLOCK + 1):
+            <span class="tk-k">yield</span> name, n, body[i] * BLOCK, body[i + 1:i + 1 + BLOCK]
+</code></pre></div>
+<p>There is one more thing that can go wrong. Your pages have 8 KB, but a disk writes in smaller pieces. If the power fails in the middle, the file has a page that is partly new and partly old. Such a <em>torn page</em> never existed in memory.</p>
+<figure class="fig" id="torn"><span class="fig-label">FIG_021</span><div class="fig-body" data-fig="torn"><noscript>This figure needs JavaScript.</noscript></div><figcaption><b>Half a page</b> See what a power cut can leave on the disk, and how the log repairs it.</figcaption></figure>
+<p>The log repairs this too, because of rule 1. Every block that could be new on the disk is also in the log, with all its bytes. So it does not matter which blocks arrived. After the repetition, all of them are new.</p>
+<h2 id="step-3-the-pool-keeps-the-rules"><span class="step">Step 3</span>The pool keeps the rules</h2>
+<p>A single change of the database often touches several pages. When a B+tree page splits, three pages change. If only two of them reached the log, the tree would be broken after a crash. So the pool collects all pages that belong together and writes them as one record. A record counts completely or not at all, thanks to its checksum.</p>
+<p>We call this a <em>step</em>. Between two steps, everything in memory fits together. So the pool may write a record there, but it does not have to. It waits until enough pages have changed or somebody commits.</p>
+<div class="excerpt"><header><span><b>pool.py</b> <span class="do">Replace Pool.__init__</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="pool.py: Replace Pool.__init__"><code data-code>    <span class="tk-k">def</span> __init__(self, folder, size=1024):
+        os.makedirs(folder, exist_ok=<span class="tk-k">True</span>)
+        self.folder, self.size = folder, size
+        self.files = {}            <span class="tk-c"># name -&gt; File</span>
+        self.frames = {}           <span class="tk-c"># (name, page number) -&gt; Frame</span>
+        self.clock = deque()       <span class="tk-c"># the same keys, in a circle</span>
+        self.hits = self.misses = 0
+        self.changed = {}          <span class="tk-c"># not in the log yet: frame, old bytes</span>
+        self.depth = 0             <span class="tk-c"># how many steps we are inside of</span>
+        self.log = Log(folder)
+        self.recover()
+</code></pre></div>
+<div class="excerpt"><header><span><b>pool.py</b> <span class="do">Add to the class Pool</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="pool.py: Add to the class Pool"><span class="ctx">class Pool:
+    ...
+</span><code data-code>    @contextmanager
+    <span class="tk-k">def</span> step(self):
+        <span class="tk-s">"""These changes reach the log together or not at all."""</span>
+        self.depth += 1
+        <span class="tk-k">try</span>:
+            <span class="tk-k">yield</span>
+        <span class="tk-k">except</span> DatabaseError:      <span class="tk-c"># found before anything was changed</span>
+            <span class="tk-k">raise</span>
+        <span class="tk-k">except</span> BaseException:      <span class="tk-c"># half a step: memory is wrong now</span>
+            traceback.print_exc()
+            os._exit(1)            <span class="tk-c"># and the log is right</span>
+        <span class="tk-k">finally</span>:
+            self.depth -= 1
+            <span class="tk-k">if</span> self.depth == 0 <span class="tk-k">and</span> len(self.changed) &gt; self.size // 4:
+                self.write_record()
+
+    <span class="tk-k">def</span> write_record(self):
+        <span class="tk-s">"""Put everything that changed since the last record into one."""</span>
+        <span class="tk-k">if</span> <span class="tk-k">not</span> self.changed:
+            <span class="tk-k">return</span>
+        parts = []
+        <span class="tk-k">for</span> (name, n), (frame, before) <span class="tk-k">in</span> self.changed.items():
+            frame.page.version = self.log.end
+            frame.pins -= 1
+            parts.append(describe(name, n, before, frame.page.data))
+        self.changed.clear()
+        self.log.append(<span class="tk-s">b""</span>.join(parts))
+        <span class="tk-k">if</span> self.log.end - self.log.start &gt; max(2 * self.size, 64) * SIZE:
+            self.checkpoint()
+
+    <span class="tk-k">def</span> save(self):
+        <span class="tk-s">"""After this, nothing that was changed so far can get lost."""</span>
+        self.write_record()
+        self.log.flush()
+</code></pre></div>
+<div class="excerpt"><header><span><b>pool.py</b> <span class="do">Add to the imports</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="pool.py: Add to the imports"><code data-code><span class="tk-k">import</span> traceback
+
+<span class="tk-k">from</span> log <span class="tk-k">import</span> Log, changes, describe
+<span class="tk-k">from</span> pages <span class="tk-k">import</span> SIZE
+</code></pre></div>
+<p>What if something unexpected happens in the middle of a step, such as a mistake in our own code? Then the pages in memory do not fit together any more, and nobody knows how to repair them. The safest thing is to stop at once. The log contains only complete steps, so a restart puts everything right. PostgreSQL does the same and calls it a <em>panic</em>.</p>
+<p>A changed page is pinned until it is in the log. That is half of rule 1. The other half is that the log must be on the disk before the page is. Every page has kept 8 bytes free for this since chapter 2: <code>version</code> is the position of the page’s latest record in the log.</p>
+<div class="excerpt"><header><span><b>pool.py</b> <span class="do">Replace Pool.write_back</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="pool.py: Replace Pool.write_back"><code data-code>    <span class="tk-k">def</span> write_back(self, frame):
+        <span class="tk-k">if</span> frame.dirty:
+            <span class="tk-k">if</span> frame.page.version &gt;= self.log.flushed:
+                self.log.flush()       <span class="tk-c"># rule 1: the log goes first</span>
+            frame.file.disk.save(frame.number, frame.page)
+            frame.dirty = <span class="tk-k">False</span>
+</code></pre></div>
+<div class="excerpt"><header><span><b>pool.py</b> <span class="do">Replace File.change</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="pool.py: Replace File.change"><code data-code>    @contextmanager
+    <span class="tk-k">def</span> change(self, n):
+        pool, frame = self.pool, self.pool.fetch(self, n)
+        <span class="tk-k">if</span> (self.name, n) <span class="tk-k">not</span> <span class="tk-k">in</span> pool.changed:
+            pool.changed[self.name, n] = frame, bytes(frame.page.data)
+            frame.pins += 1
+        frame.dirty = <span class="tk-k">True</span>
+        <span class="tk-k">with</span> pool.step():
+            <span class="tk-k">yield</span> frame.page
+</code></pre></div>
+<div class="excerpt"><header><span><b>pool.py</b> <span class="do">Replace File.add</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="pool.py: Replace File.add"><code data-code>    <span class="tk-k">def</span> add(self):
+        n, self.count = self.count, self.count + 1
+        self.pool.put(self, n, Page())
+        <span class="tk-k">with</span> self.change(n):
+            <span class="tk-k">pass</span>                   <span class="tk-c"># so that the log knows about it</span>
+        <span class="tk-k">return</span> n
+</code></pre></div>
+<p>Every change is a step, and steps can be nested. Only the end of the outermost one counts. Look at <code>split</code> in <code>btree.py</code>: it opens three pages in a single <code>with</code>, so all three reach the log together. You do not have to change anything there.</p>
+<p>And inserting a row? It changes the table and every index. If the power fails in between, the row is in the table and not in the index. But then its transaction has not committed, so nobody will ever see this row. The versions from chapter 9 save us work here.</p>
+<h2 id="step-4-commit"><span class="step">Step 4</span>Commit</h2>
+<p>This is rule 2, and it takes one new line. The status byte of the transaction is a change of a page like any other. When the log with this change is on the disk, the transaction has committed. Not a moment earlier.</p>
+<div class="excerpt"><header><span><b>transactions.py</b> <span class="do">Replace Transactions.commit</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="transactions.py: Replace Transactions.commit"><code data-code>    <span class="tk-k">def</span> commit(self, transaction):
+        <span class="tk-k">if</span> transaction.number:
+            n, at = divmod(transaction.number, ROOM)
+            <span class="tk-k">with</span> self.file.change(n) <span class="tk-k">as</span> page:
+                page.data[START + at] = 1
+        self.file.pool.save()      <span class="tk-c"># rule 2: only now is it a promise</span>
+        self.end(transaction)
+</code></pre></div>
+<p>If the transaction only read something, there is usually nothing to save, and <code>save</code> returns at once.</p>
+<h2 id="step-5-start-again-after-a-crash"><span class="step">Step 5</span>Start again after a crash</h2>
+<p>When the server starts, it reads the log and does everything again, from the first record to the last. It does not ask whether a change had already reached its file. Doing it twice does no harm, because each record says what the bytes are <em>afterwards</em>.</p>
+<div class="excerpt"><header><span><b>pool.py</b> <span class="do">Add to the class Pool</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="pool.py: Add to the class Pool"><span class="ctx">class Pool:
+    ...
+</span><code data-code>    <span class="tk-k">def</span> recover(self):
+        <span class="tk-s">"""Do everything again that the log says."""</span>
+        count = 0
+        <span class="tk-k">for</span> count, body <span class="tk-k">in</span> enumerate(self.log.records(), 1):
+            <span class="tk-k">for</span> name, n, at, data <span class="tk-k">in</span> changes(body):
+                file = self.open(name)
+                file.count = max(file.count, n + 1)
+                frame = self.fetch(file, n)
+                frame.page.data[at:at + len(data)] = data
+                frame.dirty = <span class="tk-k">True</span>
+        <span class="tk-k">if</span> count:
+            print(<span class="tk-s">f"</span><span class="tk-s">Repeated </span>{count}<span class="tk-s"> records from the log</span><span class="tk-s">"</span>, flush=<span class="tk-k">True</span>)
+        self.checkpoint()
+
+    <span class="tk-k">def</span> checkpoint(self):
+        <span class="tk-s">"""Bring all files up to date. Then the log can begin anew."""</span>
+        self.flush()
+        <span class="tk-k">for</span> file <span class="tk-k">in</span> self.files.values():
+            file.disk.sync()
+        self.log.restart()
+</code></pre></div>
+<div class="excerpt"><header><span><b>pool.py</b> <span class="do">Replace Pool.flush</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="pool.py: Replace Pool.flush"><code data-code>    <span class="tk-k">def</span> flush(self):
+        <span class="tk-s">"""Write every changed page to its file."""</span>
+        self.write_record()
+        <span class="tk-k">for</span> frame <span class="tk-k">in</span> list(self.frames.values()):
+            self.write_back(frame)
+</code></pre></div>
+<div class="excerpt"><header><span><b>pages.py</b> <span class="do">Add to the class PageFile</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="pages.py: Add to the class PageFile"><span class="ctx">class PageFile:
+    ...
+</span><code data-code>    <span class="tk-k">def</span> sync(self):
+        <span class="tk-s">"""Come back when the disk has everything."""</span>
+        os.fsync(self.disk.fileno())
+</code></pre></div>
+<p>What about changes of transactions that had not committed? They are repeated as well, and then they lie in the tables as versions whose maker never committed. Nobody sees them. There is no “undo”.</p>
+<p><code>checkpoint</code> is the tidy-up. Without it, the log would grow forever, and a restart would have to repeat the whole history of the shop. A <em>checkpoint</em> writes all changed pages to their files, waits for the disk, and starts a new log. <code>write_record</code> does it when the log is twice as large as the pool.</p>
+<p>The order of the steps in <code>restart</code> matters. The new log file is created first and the old one deleted afterwards. If the power fails in between, there are two, and the newest counts.</p>
+<h2 id="step-6-files-that-come-and-go"><span class="step">Step 6</span>Files that come and go</h2>
+<p>A dropped table loses its file. But the log has to say so first. Otherwise a crash could bring back the table without its file.</p>
+<div class="excerpt"><header><span><b>pool.py</b> <span class="do">Replace Pool.drop</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="pool.py: Replace Pool.drop"><code data-code>    <span class="tk-k">def</span> drop(self, name):
+        <span class="tk-s">"""Forget a file and delete it."""</span>
+        self.save()
+        <span class="tk-k">for</span> key <span class="tk-k">in</span> [key <span class="tk-k">for</span> key <span class="tk-k">in</span> self.frames <span class="tk-k">if</span> key[0] == name]:
+            <span class="tk-k">del</span> self.frames[key]
+        self.clock = deque(key <span class="tk-k">for</span> key <span class="tk-k">in</span> self.clock <span class="tk-k">if</span> key[0] != name)
+        self.files.pop(name).disk.close()
+        os.remove(os.path.join(self.folder, name))
+</code></pre></div>
+<div class="excerpt"><header><span><b>pool.py</b> <span class="do">Replace Pool.close</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="pool.py: Replace Pool.close"><code data-code>    <span class="tk-k">def</span> close(self):
+        <span class="tk-s">"""Save everything and let go of the files."""</span>
+        self.checkpoint()
+        <span class="tk-k">for</span> file <span class="tk-k">in</span> self.files.values():
+            file.disk.close()
+        self.log.file.close()
+        self.files.clear()
+        self.frames.clear()
+        self.clock.clear()
+</code></pre></div>
+<p>A table and its indexes should appear and disappear together:</p>
+<div class="excerpt"><header><span><b>database.py</b> <span class="do">Replace Database.make_table</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="database.py: Replace Database.make_table"><code data-code>    <span class="tk-k">def</span> make_table(self, table, fields, keys):
+        <span class="tk-k">with</span> self.pool.step():
+            self.catalog.create_table(table, fields)
+            <span class="tk-k">for</span> name, columns <span class="tk-k">in</span> keys.items():
+                self.catalog.add_index(self.catalog.new_index(
+                    name, table, columns, unique=<span class="tk-k">True</span>))
+</code></pre></div>
+<div class="excerpt"><header><span><b>catalog.py</b> <span class="do">Replace Catalog.drop_table</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="catalog.py: Replace Catalog.drop_table"><code data-code>    <span class="tk-k">def</span> drop_table(self, name):
+        table = self.table(name)
+        <span class="tk-k">with</span> self.pool.step():
+            self.forget_stats(table)
+            <span class="tk-k">for</span> part <span class="tk-k">in</span> [table, *table.indexes]:
+                self.forget(part.number)
+        <span class="tk-k">del</span> self.tables[name]
+        <span class="tk-k">for</span> part <span class="tk-k">in</span> [table, *table.indexes]:
+            self.pool.drop(<span class="tk-s">f"</span>{part.number}<span class="tk-s">.db</span><span class="tk-s">"</span>)
+</code></pre></div>
+<div class="excerpt"><header><span><b>catalog.py</b> <span class="do">Add to the class Catalog</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="catalog.py: Add to the class Catalog"><span class="ctx">class Catalog:
+    ...
+</span><code data-code>    <span class="tk-k">def</span> clean_up(self):
+        <span class="tk-s">"""Delete files whose table or index is not in the catalog."""</span>
+        <span class="tk-k">for</span> name <span class="tk-k">in</span> os.listdir(self.pool.folder):
+            number, dot, ending = name.partition(<span class="tk-s">"."</span>)
+            <span class="tk-k">if</span> ending == <span class="tk-s">"db"</span> <span class="tk-k">and</span> number.isdigit() <span class="tk-k">and</span> (
+                    int(number) <span class="tk-k">not</span> <span class="tk-k">in</span> self.places):
+                self.pool.open(name)
+                self.pool.drop(name)
+</code></pre></div>
+<div class="excerpt"><header><span><b>catalog.py</b> <span class="do">Add to the imports</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="catalog.py: Add to the imports"><code data-code><span class="tk-k">import</span> os
+</code></pre></div>
+<p><code>clean_up</code> is for a crash in the middle of <code>CREATE INDEX</code> or <code>DROP TABLE</code>. Then there can be a file that the catalog does not know.</p>
+<div class="excerpt"><header><span><b>database.py</b> <span class="do">Replace Database.__init__</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="database.py: Replace Database.__init__"><code data-code>    <span class="tk-k">def</span> __init__(self, folder, pages=1024):
+        self.pool = Pool(folder, pages)
+        check_format(folder)
+        self.catalog = Catalog(self.pool)
+        self.catalog.clean_up()
+        self.transactions = Transactions(self.pool)
+        self.lock = threading.RLock()
+        self.transaction = <span class="tk-k">None</span>    <span class="tk-c"># until there is something to do</span>
+</code></pre></div>
+<div class="excerpt"><header><span><b>database.py</b> <span class="do">Replace Database.close</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="database.py: Replace Database.close"><code data-code>    <span class="tk-k">def</span> close(self):
+        self.lock.acquire()        <span class="tk-c"># for good: nobody may work after this</span>
+        self.pool.close()
+</code></pre></div>
+<h2 id="see-it-work">See it work</h2>
+<p>The guide has a small program that pulls the plug for you. It starts your server and sells tickets as fast as it can. After a random time it kills the server, starts it again, and counts.</p>
+<div class="excerpt is-plain"><pre tabindex="0" role="region" aria-label="Terminal"><code data-code>python crash.py
+</code></pre></div>
+<div class="excerpt is-plain"><pre tabindex="0" role="region" aria-label="Terminal"><code data-code>Round 1: killed after 1.29 s. 363 orders confirmed, 363 in the table, 363 seats sold. Good.
+Round 2: killed after 1.28 s. 619 orders confirmed, 619 in the table, 619 seats sold. Good.
+Round 3: killed after 0.95 s. 782 orders confirmed, 782 in the table, 782 seats sold. Good.
+</code></pre></div>
+<p>This is one run on my laptop, and your numbers will differ.</p>
+<p>Every line of a killed server is a real <code>kill</code>, without a warning. “Confirmed” are the orders whose <code>COMMIT</code> was answered. Sometimes there is one more order in the table than was confirmed. The commit had reached the disk, and the answer had not reached the client.</p>
+<p>Now try it without rule 2. Take the line with <code>save()</code> out of <code>Transactions.commit</code>, run <code>crash.py</code> again, and watch orders disappear. Then put the line back.</p>
+<div class="excerpt is-plain"><pre tabindex="0" role="region" aria-label="Terminal"><code data-code>python check.py 10
+</code></pre></div>
+<p>A killed program is not a power cut. When only the program dies, the operating system survives and still writes everything it was given, even without <code>fsync</code>. So the tests of this chapter also <em>simulate</em> a power cut. They watch every write of your database, and at a random moment they build a folder as the disk might have it: everything before the last <code>fsync</code>, and only some pieces of what came later. Your database has to start from this folder. I have not pulled the plug of a real computer.</p>
+<h2 id="common-traps">Common traps</h2>
+<div class="trap"><p><strong>Believing the word “written”.</strong> <code>file.write</code> hands the data to Python, and <code>file.flush</code> hands it to the operating system. Only <code>os.fsync</code> waits for the disk. A test that kills the program does not notice the difference.</p></div>
+<div class="trap"><p><strong>Trying again after a failed fsync.</strong> If <code>fsync</code> reports an error, the operating system may have thrown the data away. A second call can succeed although the data is gone. PostgreSQL learned this in 2018, and since then it stops the server in this case. So does yours, in <code>Log.flush</code>. The restart finds out what is really there.</p></div>
+<div class="trap"><p><strong>The Mac exception.</strong> On macOS, <code>fsync</code> does not make the disk empty its own memory. It needs a special call, <code>F_FULLFSYNC</code>. If you run this on a Mac, a power cut can still cost you the last moments.</p></div>
+<h2 id="how-postgresql-does-it">How PostgreSQL does it</h2>
+<ul><li><strong>Smaller records.</strong> PostgreSQL logs “insert this row into this page”. You compare pages and log the blocks that differ. That is simpler and works for every kind of page, and it costs more time and space.</li><li><strong>Whole pages.</strong> “Insert this row” cannot repair a torn page, because it needs an intact page to work on. So PostgreSQL logs the whole page when it changes for the first time after a checkpoint.</li><li><strong>Many commits, one wait.</strong> While one transaction waits for the disk, others go on working, and those that commit in the meantime share the next <code>fsync</code>. This is called <em>group commit</em>. In your database, everybody waits for everybody.</li><li><strong>A gentle checkpoint.</strong> PostgreSQL spreads the writing of pages over minutes. Yours does it all at once, and everybody waits for that time.</li><li><strong>More uses.</strong> Because the log contains every change, it can be sent to a second server, which then has the same data. It can also bring a backup to any point in time. Yours throws the old log away.</li></ul>
+<h2 id="say-it-out-loud">Say it out loud</h2>
+<div class="qa"><div class="row"><span class="lab">IN:</span><span class="q">Why is it faster to write a log and then the data than to write only the data?</span></div><div class="row"><span class="lab">OUT:</span><div class="a">A commit has to wait until its changes are safe on the disk. The changed pages are scattered over several files, and each of them is 8 KB, even if only a few bytes are new. The log is one file, written from front to back, and holds only what changed. So the commit waits for one small write. The pages follow later, and if ten transactions changed the same page, it is written only once.</div></div></div>
+<h2 id="test-yourself">Test yourself</h2>
+<details><summary>The server crashes. The log has the change of a page, and its file does not. What happens?</summary>
+<p>At the start, the change is repeated from the log. This is the normal case.</p>
+</details>
+<details><summary>Can it be the other way round, so that the file has a change and the log does not?</summary>
+<p>No. Rule 1 prevents it. Before a page is written to its file, the log is flushed. Otherwise the change of a transaction could be in one page and missing in another, and nobody would know.</p>
+</details>
+<details><summary>A transaction inserted 1,000 rows and did not commit. Some of its pages are already in their files. Must the restart remove the rows?</summary>
+<p>No. Their maker never committed, so no snapshot shows them. They take up space until they are cleaned away in chapter 12.</p>
+</details>
+<div class="done"><p>Does <code>python check.py 10</code> say that all passed? Then this chapter is done. Your progress stays in this browser.</p><button class="btn" type="button" data-finish="10_log" hidden>Mark as done</button></div>
+</div>
+</article>
+<nav class="pager measure" aria-label="Before and next"><a href="transactions.html"><small>&larr; Before</small>All or nothing</a><a href="locks.html"><small>Next &rarr;</small>The same seat</a></nav>
+<footer class="footer">
+<span>An independent guide, not connected to the PostgreSQL project. For learning, not for real data.</span>
+<span><a href="https://github.com/JeyaVardhan-L/Make-your-own-Database/blob/main/LICENSE">MIT license</a> · <a href="https://github.com/JeyaVardhan-L/Make-your-own-Database/issues">Report a mistake</a></span>
+</footer>
+</main>
+<script src="assets/site.js" defer></script>
+<script src="assets/figures.js" defer></script>
+</body>
+</html>

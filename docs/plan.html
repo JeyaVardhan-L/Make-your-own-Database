@@ -1,0 +1,692 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>8. Choose the best way · Build a database</title>
+<meta name="description" content="Teach the planner to estimate, so that it uses an index only when the index helps.">
+<link rel="canonical" href="https://jeyavardhan-l.github.io/Make-your-own-Database/plan.html">
+<meta property="og:title" content="8. Choose the best way · Build a database">
+<meta property="og:description" content="Teach the planner to estimate, so that it uses an index only when the index helps.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://jeyavardhan-l.github.io/Make-your-own-Database/plan.html">
+<link rel="icon" href="assets/icon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&amp;family=Source+Serif+4:ital,opsz,wght@0,8..60,400;0,8..60,500;0,8..60,600;1,8..60,400&amp;display=swap">
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to the text</a>
+<header class="topbar">
+<a class="brand" href="index.html">Build a database <span>/ field guide</span></a>
+<nav class="nav" aria-label="Main"><a href="index.html">Guide</a><a href="start.html">Start</a><a href="https://github.com/JeyaVardhan-L/Make-your-own-Database">GitHub</a></nav>
+</header>
+<main class="page" id="main">
+<div class="backbar"><a class="backlink" href="index.html#contents">&larr; Contents</a></div>
+<div class="divider">08 &middot; Choose the best way</div>
+<article>
+<header class="chapter-head"><span class="num">CHAPTER 08</span><h1>Choose the best way</h1><p class="lede">Teach the planner to estimate, so that it uses an index only when the index helps.</p></header>
+<div class="prose">
+<details class="jump"><summary>On this page</summary><ol><li><a href="#guess-then-calculate">Guess, then calculate</a></li><li><a href="#step-1-statistics">Step 1: statistics</a></li><li><a href="#step-2-from-statistics-to-guesses">Step 2: from statistics to guesses</a></li><li><a href="#step-3-put-a-price-on-every-step">Step 3: put a price on every step</a></li><li><a href="#step-4-a-third-kind-of-join">Step 4: a third kind of join</a></li><li><a href="#step-5-the-order-of-the-joins">Step 5: the order of the joins</a></li><li><a href="#step-6-show-the-guesses-and-check-them">Step 6: show the guesses, and check them</a></li><li><a href="#see-it-work">See it work</a></li><li><a href="#common-traps">Common traps</a></li><li><a href="#how-postgresql-does-it">How PostgreSQL does it</a></li><li><a href="#say-it-out-loud">Say it out loud</a></li><li><a href="#test-yourself">Test yourself</a></li></ol></details>
+<p>The index was a success, so somebody added one on the price. The next day the owner’s favourite report was slower than before. It asks for all orders above 20 euros, and almost every order is above 20 euros.</p>
+<p>What went wrong? The planner saw an index and used it. For every matching row, it went to the index, took the address, fetched the page and read the row there. For three rows that is wonderful. For 18,000 out of 20,000 rows it is a detour, 18,000 times. Reading the table from start to end is faster.</p>
+<p>So an index is not always better. It depends on <em>how many rows match</em>, and the planner has to know that before it starts.</p>
+<h2 id="guess-then-calculate">Guess, then calculate</h2>
+<p>A planner works in three stages:</p>
+<ol><li>Think of several ways to get the answer.</li><li>Estimate for each how many rows every step will handle, and what that costs.</li><li>Take the cheapest.</li></ol>
+<p>It does not need exact numbers. It only has to rank the ways correctly most of the time.</p>
+<figure class="fig" id="cross"><span class="fig-label">FIG_016</span><div class="fig-body" data-fig="cross"><noscript>This figure needs JavaScript.</noscript></div><figcaption><b>Where the lines cross</b> Change how many rows match and see which way is cheaper.</figcaption></figure>
+<p>The costs are numbers without a unit. In this guide, reading one row in a table scan costs 1, and everything else is compared with that. I measured the other numbers with the code of this guide on one laptop (Python 3.14, Intel i5-13420H, all pages in memory). Fetching a row through an index took about three times as long as reading it in a scan.</p>
+<h2 id="step-1-statistics"><span class="step">Step 1</span>Statistics</h2>
+<p>How many orders are above 20 euros? Counting them would take as long as the query itself. So count once, keep a short summary, and use it for every query from then on. In SQL the command is <code>ANALYZE</code>.</p>
+<p>For every column, the summary has:</p>
+<ul><li>how many values are missing,</li><li>how many different values there are,</li><li>the most common values and how common they are,</li><li>a <em>histogram</em>: the values that cut the sorted column into 50 equal parts.</li></ul>
+<figure class="fig" id="histogram"><span class="fig-label">FIG_017</span><div class="fig-body" data-fig="histogram"><noscript>This figure needs JavaScript.</noscript></div><figcaption><b>A guess from a histogram</b> Move the limit and see how the database estimates the number of matching rows without looking at them.</figcaption></figure>
+<div class="excerpt"><header><span><b>stats.py</b> <span class="do">New file</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="stats.py: New file"><code data-code><span class="tk-s">"""Statistics about tables, and guesses that are based on them."""</span>
+<span class="tk-k">from</span> bisect <span class="tk-k">import</span> bisect_left, bisect_right
+<span class="tk-k">from</span> collections <span class="tk-k">import</span> Counter
+
+<span class="tk-k">from</span> access <span class="tk-k">import</span> comparisons
+<span class="tk-k">from</span> expressions <span class="tk-k">import</span> Compiler
+<span class="tk-k">from</span> sql <span class="tk-k">import</span> Call, Column, Constant
+<span class="tk-k">from</span> values <span class="tk-k">import</span> TEXT, from_text, to_text
+
+PARTS = 50                         <span class="tk-c"># how finely a histogram cuts</span>
+
+
+<span class="tk-k">def</span> analyze(table, rows):
+    <span class="tk-s">"""Yield a summary of each column."""</span>
+    <span class="tk-k">for</span> i, field <span class="tk-k">in</span> enumerate(table.fields):
+        values = sorted(row[i] <span class="tk-k">for</span> row <span class="tk-k">in</span> rows <span class="tk-k">if</span> row[i] <span class="tk-k">is</span> <span class="tk-k">not</span> <span class="tk-k">None</span>)
+        count = Counter(values)
+        last = len(values) - 1
+        <span class="tk-k">yield</span> {
+            <span class="tk-s">"table"</span>: table.number, <span class="tk-s">"column"</span>: field.name,
+            <span class="tk-s">"rows"</span>: len(rows), <span class="tk-s">"pages"</span>: table.heap.file.count,
+            <span class="tk-s">"nulls"</span>: len(rows) - len(values), <span class="tk-s">"distinct"</span>: len(count),
+            <span class="tk-s">"common"</span>: [(short(field.type, value), n)
+                       <span class="tk-k">for</span> value, n <span class="tk-k">in</span> count.most_common(10) <span class="tk-k">if</span> n &gt; 1],
+            <span class="tk-s">"bounds"</span>: [short(field.type, values[last * k // PARTS])
+                       <span class="tk-k">for</span> k <span class="tk-k">in</span> range(PARTS + 1)] <span class="tk-k">if</span> values <span class="tk-k">else</span> []}
+
+
+<span class="tk-k">def</span> short(type_, value):
+    <span class="tk-k">return</span> to_text(type_, value)[:20]
+
+
+<span class="tk-k">def</span> load(table, summary):
+    <span class="tk-s">"""Bring a summary back from the catalog."""</span>
+    type_ = table.types[[f.name <span class="tk-k">for</span> f <span class="tk-k">in</span> table.fields].index(
+        summary[<span class="tk-s">"column"</span>])]
+    read = str <span class="tk-k">if</span> type_ == TEXT <span class="tk-k">else</span> <span class="tk-k">lambda</span> text: from_text(type_, text)
+    summary[<span class="tk-s">"common"</span>] = {read(v): n <span class="tk-k">for</span> v, n <span class="tk-k">in</span> summary[<span class="tk-s">"common"</span>]}
+    summary[<span class="tk-s">"bounds"</span>] = [read(v) <span class="tk-k">for</span> v <span class="tk-k">in</span> summary[<span class="tk-s">"bounds"</span>]]
+    table.stats[summary[<span class="tk-s">"column"</span>]] = summary
+</code></pre></div>
+<p>The summary goes into the catalog, one entry per column, so it is still there after a restart.</p>
+<div class="excerpt"><header><span><b>catalog.py</b> <span class="do">Add to the class Catalog</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="catalog.py: Add to the class Catalog"><span class="ctx">class Catalog:
+    ...
+</span><code data-code>    <span class="tk-k">def</span> load_stats(self, number, details):
+        table = next(table <span class="tk-k">for</span> table <span class="tk-k">in</span> self.tables.values()
+                     <span class="tk-k">if</span> table.number == details[<span class="tk-s">"table"</span>])
+        load(table, dict(details))
+        table.stats_numbers.append(number)
+
+    <span class="tk-k">def</span> analyze(self, table, rows):
+        <span class="tk-s">"""Replace what we know about a table."""</span>
+        self.forget_stats(table)
+        <span class="tk-k">for</span> summary <span class="tk-k">in</span> analyze(table, rows):
+            self.remember(<span class="tk-s">"stats"</span>, summary)
+
+    <span class="tk-k">def</span> forget_stats(self, table):
+        <span class="tk-k">for</span> number <span class="tk-k">in</span> table.stats_numbers:
+            self.forget(number)
+        table.stats_numbers.clear()
+        table.stats.clear()
+</code></pre></div>
+<div class="excerpt"><header><span><b>catalog.py</b> <span class="do">Replace Catalog.drop_table</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="catalog.py: Replace Catalog.drop_table"><code data-code>    <span class="tk-k">def</span> drop_table(self, name):
+        table = self.table(name)
+        <span class="tk-k">for</span> index <span class="tk-k">in</span> list(table.indexes):
+            self.drop_index(index)
+        self.forget_stats(table)
+        self.forget(table.number)
+        <span class="tk-k">del</span> self.tables[name]
+        self.pool.drop(<span class="tk-s">f"</span>{table.number}<span class="tk-s">.db</span><span class="tk-s">"</span>)
+</code></pre></div>
+<div class="excerpt"><header><span><b>catalog.py</b> <span class="do">Add to the imports</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="catalog.py: Add to the imports"><code data-code><span class="tk-k">from</span> stats <span class="tk-k">import</span> analyze, load
+</code></pre></div>
+<div class="excerpt"><header><span><b>table.py</b> <span class="do">Add to the function Table.__init__</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="table.py: Add to the function Table.__init__"><span class="ctx">class Table:
+    def __init__(self, number, name, fields, file):
+        ...
+</span><code data-code>        self.stats = {}            <span class="tk-c"># column name -&gt; summary</span>
+        self.stats_numbers = []    <span class="tk-c"># their entries in the catalog</span>
+</code></pre></div>
+<div class="excerpt"><header><span><b>table.py</b> <span class="do">Add to the class Table</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="table.py: Add to the class Table"><span class="ctx">class Table:
+    ...
+</span><code data-code>    <span class="tk-k">def</span> size(self):
+        <span class="tk-s">"""About how many rows, and exactly how many pages."""</span>
+        pages = self.heap.file.count
+        <span class="tk-k">if</span> self.stats:
+            known = next(iter(self.stats.values()))
+            <span class="tk-k">return</span> known[<span class="tk-s">"rows"</span>] * pages / max(known[<span class="tk-s">"pages"</span>], 1), pages
+        first = len(self.heap.file.read(0)) <span class="tk-k">if</span> pages <span class="tk-k">else</span> 0
+        <span class="tk-k">return</span> first * pages, pages
+</code></pre></div>
+<p><code>size</code> looks at the current number of pages. If the table has doubled since the last <code>ANALYZE</code>, the estimate doubles as well.</p>
+<h2 id="step-2-from-statistics-to-guesses"><span class="step">Step 2</span>From statistics to guesses</h2>
+<p>What share of the rows satisfies a condition? For <code>concert = 5</code>, look in the list of common values. If it is not there, assume that the remaining rows are spread evenly over the remaining values. For <code>price &lt; 3000</code>, find 3000 in the histogram. If it is at the 12th of 50 cuts, then about 24 percent of the rows are below.</p>
+<div class="excerpt"><header><span><b>stats.py</b> <span class="do">Add to the end</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="stats.py: Add to the end"><code data-code><span class="tk-k">class</span> Guess:
+    <span class="tk-s">"""Estimates which part of the rows satisfies some conditions."""</span>
+
+    <span class="tk-k">def</span> __init__(self, columns, tables):
+        self.columns, self.tables = columns, tables   <span class="tk-c"># tables: by alias</span>
+        self.compiler = Compiler(columns)
+
+    <span class="tk-k">def</span> summary(self, column):
+        seen = self.columns[self.compiler.slot(column).index]
+        table = self.tables.get(seen.table)
+        <span class="tk-k">return</span> table.stats.get(seen.name) <span class="tk-k">if</span> table <span class="tk-k">else</span> <span class="tk-k">None</span>
+
+    <span class="tk-k">def</span> share(self, conditions):
+        simple, result = {}, 1.0
+        <span class="tk-k">for</span> tree <span class="tk-k">in</span> conditions:
+            found = next(comparisons([tree], self.columns), <span class="tk-k">None</span>)
+            <span class="tk-k">if</span> found <span class="tk-k">and</span> found.value <span class="tk-k">is</span> <span class="tk-k">not</span> <span class="tk-k">None</span> <span class="tk-k">and</span> found.op != <span class="tk-s">"&lt;&gt;"</span>:
+                simple.setdefault(found.column, []).append(found)
+            <span class="tk-k">else</span>:
+                result *= self.other(tree)
+        <span class="tk-k">for</span> column, tests <span class="tk-k">in</span> simple.items():
+            result *= self.interval(self.summary(column), tests)
+        <span class="tk-k">return</span> result
+
+    <span class="tk-k">def</span> interval(self, known, tests):
+        <span class="tk-s">"""All comparisons of one column with constants, together."""</span>
+        equal = [test.value <span class="tk-k">for</span> test <span class="tk-k">in</span> tests <span class="tk-k">if</span> test.op == <span class="tk-s">"="</span>]
+        <span class="tk-k">if</span> <span class="tk-k">not</span> known <span class="tk-k">or</span> <span class="tk-k">not</span> known[<span class="tk-s">"bounds"</span>]:
+            <span class="tk-k">return</span> 0.005 <span class="tk-k">if</span> equal <span class="tk-k">else</span> 0.33 ** len(tests)
+        filled = 1 - known[<span class="tk-s">"nulls"</span>] / known[<span class="tk-s">"rows"</span>]
+        <span class="tk-k">if</span> equal:
+            <span class="tk-k">if</span> equal[0] <span class="tk-k">in</span> known[<span class="tk-s">"common"</span>]:
+                <span class="tk-k">return</span> known[<span class="tk-s">"common"</span>][equal[0]] / known[<span class="tk-s">"rows"</span>]
+            rest = known[<span class="tk-s">"distinct"</span>] - len(known[<span class="tk-s">"common"</span>])
+            seen = sum(known[<span class="tk-s">"common"</span>].values()) / known[<span class="tk-s">"rows"</span>]
+            <span class="tk-k">return</span> max(filled - seen, 0) / max(rest, 1)
+        low, high, bounds = 0.0, 1.0, known[<span class="tk-s">"bounds"</span>]
+        <span class="tk-k">for</span> test <span class="tk-k">in</span> tests:
+            find = bisect_left <span class="tk-k">if</span> test.op <span class="tk-k">in</span> (<span class="tk-s">"&lt;"</span>, <span class="tk-s">"&gt;="</span>) <span class="tk-k">else</span> bisect_right
+            place = find(bounds, test.value) / len(bounds)
+            <span class="tk-k">if</span> test.op <span class="tk-k">in</span> (<span class="tk-s">"&lt;"</span>, <span class="tk-s">"&lt;="</span>):
+                high = min(high, place)
+            <span class="tk-k">else</span>:
+                low = max(low, place)
+        <span class="tk-k">return</span> max(high - low, 0.5 / len(bounds)) * filled
+
+    <span class="tk-k">def</span> other(self, tree):
+        <span class="tk-s">"""Everything that is not a column compared with a constant."""</span>
+        <span class="tk-k">if</span> isinstance(tree, Constant):
+            <span class="tk-k">return</span> 1.0 <span class="tk-k">if</span> tree.value <span class="tk-k">else</span> 0.0
+        <span class="tk-k">if</span> isinstance(tree, Call):
+            <span class="tk-k">if</span> tree.name == <span class="tk-s">"and"</span>:
+                <span class="tk-k">return</span> self.share(tree.args)
+            <span class="tk-k">if</span> tree.name == <span class="tk-s">"or"</span>:
+                a, b = (self.share([arg]) <span class="tk-k">for</span> arg <span class="tk-k">in</span> tree.args)
+                <span class="tk-k">return</span> a + b - a * b
+            <span class="tk-k">if</span> tree.name == <span class="tk-s">"not"</span>:
+                <span class="tk-k">return</span> 1 - self.share(tree.args)
+            <span class="tk-k">if</span> tree.name == <span class="tk-s">"is null"</span> <span class="tk-k">and</span> isinstance(tree.args[0], Column):
+                known = self.summary(tree.args[0])
+                <span class="tk-k">return</span> known[<span class="tk-s">"nulls"</span>] / known[<span class="tk-s">"rows"</span>] <span class="tk-k">if</span> known <span class="tk-k">and</span> (
+                    known[<span class="tk-s">"rows"</span>]) <span class="tk-k">else</span> 0.01
+            <span class="tk-k">if</span> tree.name == <span class="tk-s">"="</span>:
+                <span class="tk-k">return</span> 1 / max(self.distinct(arg) <span class="tk-k">for</span> arg <span class="tk-k">in</span> tree.args)
+            <span class="tk-k">if</span> tree.name == <span class="tk-s">"&lt;&gt;"</span>:
+                <span class="tk-k">return</span> 0.9
+        <span class="tk-k">return</span> 0.33
+
+    <span class="tk-k">def</span> distinct(self, tree):
+        <span class="tk-s">"""How many different values does an expression have?"""</span>
+        known = isinstance(tree, Column) <span class="tk-k">and</span> self.summary(tree)
+        <span class="tk-k">return</span> max(known[<span class="tk-s">"distinct"</span>], 1) <span class="tk-k">if</span> known <span class="tk-k">else</span> 200
+</code></pre></div>
+<p>Conditions on <em>different</em> columns are multiplied, as if they had nothing to do with each other. That is often wrong. <code>band = 'Rain Trio' AND hall = 'Harbour Hall'</code> may be true for all concerts of that band. Such errors are the most common reason for bad plans, in every database.</p>
+<p>For a join on <code>o.concert_id = c.id</code> the guess is one divided by the number of different values. With 20,000 orders and 200 concerts, 4,000,000 pairs shrink to 20,000 rows.</p>
+<p><code>comparisons</code> has to give a little more information for this:</p>
+<div class="excerpt"><header><span><b>access.py</b> <span class="do">Replace comparisons</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="access.py: Replace comparisons"><code data-code><span class="tk-k">class</span> Found(NamedTuple):
+    <span class="tk-s">"""One condition of the form: column, comparison, constant."""</span>
+    column: Column
+    op: str
+    value: object
+    tree: object
+
+
+<span class="tk-k">def</span> comparisons(conditions, columns):
+    <span class="tk-s">"""Yields a Found for every simple condition."""</span>
+    compiler = Compiler(columns)
+    <span class="tk-k">for</span> tree <span class="tk-k">in</span> conditions:
+        <span class="tk-k">if</span> <span class="tk-k">not</span> isinstance(tree, Call) <span class="tk-k">or</span> tree.name <span class="tk-k">not</span> <span class="tk-k">in</span> MIRROR:
+            <span class="tk-k">continue</span>
+        (a, b), op = tree.args, tree.name
+        <span class="tk-k">if</span> isinstance(b, Column) <span class="tk-k">and</span> is_constant(a):
+            a, b, op = b, a, MIRROR[op]
+        <span class="tk-k">if</span> isinstance(a, Column) <span class="tk-k">and</span> is_constant(b):
+            type_ = compiler.compile(a).type
+            typed = compiler.adapt(compiler.compile(b), type_)
+            whole = typed.type <span class="tk-k">in</span> (INTEGER, BIGINT)
+            <span class="tk-k">if</span> typed.type == type_ <span class="tk-k">or</span> whole <span class="tk-k">and</span> type_ <span class="tk-k">in</span> (INTEGER, BIGINT):
+                <span class="tk-k">yield</span> Found(a, op, typed.run(()), tree)
+</code></pre></div>
+<div class="excerpt"><header><span><b>access.py</b> <span class="do">Replace MIRROR</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="access.py: Replace MIRROR"><code data-code>MIRROR = {<span class="tk-s">"="</span>: <span class="tk-s">"="</span>, <span class="tk-s">"&lt;"</span>: <span class="tk-s">"&gt;"</span>, <span class="tk-s">"&lt;="</span>: <span class="tk-s">"&gt;="</span>, <span class="tk-s">"&gt;"</span>: <span class="tk-s">"&lt;"</span>, <span class="tk-s">"&gt;="</span>: <span class="tk-s">"&lt;="</span>,
+          <span class="tk-s">"&lt;&gt;"</span>: <span class="tk-s">"&lt;&gt;"</span>}
+</code></pre></div>
+<div class="excerpt"><header><span><b>access.py</b> <span class="do">Add to the imports</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="access.py: Add to the imports"><code data-code><span class="tk-k">from</span> typing <span class="tk-k">import</span> NamedTuple
+</code></pre></div>
+<div class="excerpt"><header><span><b>access.py</b> <span class="do">Replace stretch</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="access.py: Replace stretch"><code data-code><span class="tk-k">def</span> stretch(index, found):
+    <span class="tk-s">"""(low, high, the conditions that were used) in the index."""</span>
+    prefix, used = <span class="tk-s">b""</span>, []
+    <span class="tk-k">for</span> name, type_ <span class="tk-k">in</span> zip(index.names, index.types):
+        here = [test <span class="tk-k">for</span> test <span class="tk-k">in</span> found <span class="tk-k">if</span> test.column.name == name
+                <span class="tk-k">and</span> test.value <span class="tk-k">is</span> <span class="tk-k">not</span> <span class="tk-k">None</span> <span class="tk-k">and</span> test.op != <span class="tk-s">"&lt;&gt;"</span>]
+        equal = [test <span class="tk-k">for</span> test <span class="tk-k">in</span> here <span class="tk-k">if</span> test.op == <span class="tk-s">"="</span>]
+        <span class="tk-k">if</span> equal:
+            prefix += sort_key(type_, equal[0].value)
+            used.append(equal[0].tree)
+            <span class="tk-k">continue</span>
+        low, high = prefix, prefix + <span class="tk-s">b"\1"</span>     <span class="tk-c"># everything but NULL</span>
+        <span class="tk-k">for</span> test <span class="tk-k">in</span> here:
+            key = prefix + sort_key(type_, test.value)
+            <span class="tk-k">if</span> test.op <span class="tk-k">in</span> (<span class="tk-s">"&gt;"</span>, <span class="tk-s">"&gt;="</span>):
+                low = max(low, key <span class="tk-k">if</span> test.op == <span class="tk-s">"&gt;="</span> <span class="tk-k">else</span> key + AFTER)
+            <span class="tk-k">else</span>:
+                high = min(high, key <span class="tk-k">if</span> test.op == <span class="tk-s">"&lt;"</span> <span class="tk-k">else</span> key + AFTER)
+        <span class="tk-k">if</span> here:
+            <span class="tk-k">return</span> low, high, used + [test.tree <span class="tk-k">for</span> test <span class="tk-k">in</span> here]
+        <span class="tk-k">break</span>
+    <span class="tk-k">return</span> prefix, prefix + AFTER, used
+</code></pre></div>
+<h2 id="step-3-put-a-price-on-every-step"><span class="step">Step 3</span>Put a price on every step</h2>
+<p>Each step gets two numbers: how many rows it will probably give, and what everything up to there costs.</p>
+<div class="excerpt"><header><span><b>planner.py</b> <span class="do">Add to the end</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="planner.py: Add to the end"><code data-code><span class="tk-c"># What things cost, compared with reading one row in a table scan.</span>
+FETCH = 3.0                        <span class="tk-c"># get one row through an index</span>
+SEARCH = 20.0                      <span class="tk-c"># find the starting point in an index</span>
+PAGE = 10.0                        <span class="tk-c"># read a page that is not in memory</span>
+CHECK = 0.1                        <span class="tk-c"># test one row</span>
+BUILD, PROBE = 0.5, 0.3            <span class="tk-c"># hash join: store a row, look one up</span>
+PAIR = 0.5                         <span class="tk-c"># nested loop: compare two rows</span>
+
+
+<span class="tk-k">def</span> price(node, guess, cost):
+    node.guess, node.cost = guess, cost
+    <span class="tk-k">return</span> node
+</code></pre></div>
+<p>Now <code>scan</code> compares every possible way instead of taking the first index that fits:</p>
+<div class="excerpt"><header><span><b>planner.py</b> <span class="do">Replace Planner.scan</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="planner.py: Replace Planner.scan"><code data-code>    <span class="tk-k">def</span> scan(self, source, conditions):
+        <span class="tk-s">"""The cheapest way to read one table and check its conditions."""</span>
+        <span class="tk-k">if</span> source.args <span class="tk-k">is</span> <span class="tk-k">not</span> <span class="tk-k">None</span>:
+            node = Series(source)
+            count = max(node.last - node.first + 1, 0)
+            <span class="tk-k">return</span> self.filter(price(node, count, count), conditions)
+        table = self.catalog.table(source.table)
+        rows, pages = table.size()
+        miss = PAGE <span class="tk-k">if</span> pages &gt; self.catalog.pool.size <span class="tk-k">else</span> 0
+        best = price(TableScan(table, source.alias), rows,
+                     rows + pages * miss)
+        found = list(comparisons(conditions, table.columns(source.alias)))
+        <span class="tk-k">for</span> index <span class="tk-k">in</span> table.indexes:
+            low, high, used = stretch(index, found)
+            <span class="tk-k">if</span> used:
+                hits = rows * self.guess.share(used)
+                cost = SEARCH + hits * (FETCH + miss)
+                <span class="tk-k">if</span> cost &lt; best.cost:
+                    node = IndexScan(table, source.alias, index, low, high)
+                    best = price(node, hits, cost)
+        <span class="tk-k">return</span> self.filter(best, conditions,
+                           rows * self.guess.share(conditions))
+</code></pre></div>
+<p>A filter lets only some of the rows pass, so it needs a guess as well. <code>scan</code> hands it the right one. If an index has already picked the rows with <code>price &lt; 100</code>, the filter above it must not count the same condition a second time.</p>
+<div class="excerpt"><header><span><b>planner.py</b> <span class="do">Replace Planner.filter</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="planner.py: Replace Planner.filter"><code data-code>    <span class="tk-k">def</span> filter(self, node, conditions, guess=<span class="tk-k">None</span>):
+        <span class="tk-k">if</span> <span class="tk-k">not</span> conditions:
+            <span class="tk-k">return</span> node
+        tree = and_all(conditions)
+        test = Compiler(node.columns).condition(tree, <span class="tk-s">"WHERE"</span>)
+        <span class="tk-k">if</span> guess <span class="tk-k">is</span> <span class="tk-k">None</span>:
+            guess = node.guess * self.guess.share(conditions)
+        cost = node.cost + node.guess * CHECK
+        node = Filter(node, test)
+        node.text = show(tree)
+        <span class="tk-k">return</span> price(node, guess, cost)
+</code></pre></div>
+<p><code>miss</code> stands for the disk. If the table is larger than the pool, many rows found through an index need a page that is not in memory. That makes the index even less attractive for large results.</p>
+<h2 id="step-4-a-third-kind-of-join"><span class="step">Step 4</span>A third kind of join</h2>
+<p>With an index on the right table, there is another way to join. For each row on the left, look up its partners in the index. If the left side has three rows, this needs three searches and never reads the rest of the right table.</p>
+<div class="excerpt"><header><span><b>nodes.py</b> <span class="do">Add to the end</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="nodes.py: Add to the end"><code data-code><span class="tk-k">class</span> LookupJoin(Node):
+    <span class="tk-s">"""For each row on the left, find the partners through an index."""</span>
+
+    <span class="tk-k">def</span> __init__(self, source, scan, index, keys, test, outer=<span class="tk-k">False</span>):
+        self.source, self.table = source, scan.table
+        self.columns = source.columns + scan.columns
+        self.index, self.keys = index, keys
+        self.test, self.outer = test, outer
+
+    <span class="tk-k">def</span> rows(self):
+        nobody = (<span class="tk-k">None</span>,) * (len(self.columns) - len(self.source.columns))
+        types = self.index.types
+        <span class="tk-k">for</span> left <span class="tk-k">in</span> self.source.rows():
+            alone = <span class="tk-k">True</span>
+            values = [key(left) <span class="tk-k">for</span> key <span class="tk-k">in</span> self.keys]
+            <span class="tk-k">if</span> <span class="tk-k">None</span> <span class="tk-k">not</span> <span class="tk-k">in</span> values:
+                start = <span class="tk-s">b""</span>.join(map(sort_key, types, values))
+                <span class="tk-k">for</span> place <span class="tk-k">in</span> self.index.places(start, start + AFTER):
+                    row = left + self.table.read(place)
+                    <span class="tk-k">if</span> self.test <span class="tk-k">is</span> <span class="tk-k">None</span> <span class="tk-k">or</span> self.test(row) <span class="tk-k">is</span> <span class="tk-k">True</span>:
+                        alone = <span class="tk-k">False</span>
+                        <span class="tk-k">yield</span> row
+            <span class="tk-k">if</span> alone <span class="tk-k">and</span> self.outer:
+                <span class="tk-k">yield</span> left + nobody
+</code></pre></div>
+<div class="excerpt"><header><span><b>nodes.py</b> <span class="do">Add to the imports</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="nodes.py: Add to the imports"><code data-code><span class="tk-k">from</span> index <span class="tk-k">import</span> AFTER
+<span class="tk-k">from</span> values <span class="tk-k">import</span> sort_key
+</code></pre></div>
+<p>The planner now has three ways to join two inputs and takes the cheapest:</p>
+<div class="excerpt"><header><span><b>planner.py</b> <span class="do">Replace Planner.join</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="planner.py: Replace Planner.join"><code data-code>    <span class="tk-k">def</span> join(self, node, source, conditions, outer):
+        <span class="tk-s">"""Add one table to the rows found so far, in the cheapest way."""</span>
+        own = [t <span class="tk-k">for</span> t <span class="tk-k">in</span> conditions <span class="tk-k">if</span> self.needs(t) &lt;= {source.alias}]
+        right = self.scan(source, own)
+        rest = [t <span class="tk-k">for</span> t <span class="tk-k">in</span> conditions <span class="tk-k">if</span> t <span class="tk-k">not</span> <span class="tk-k">in</span> own]
+        <span class="tk-k">if</span> node <span class="tk-k">is</span> <span class="tk-k">None</span>:
+            <span class="tk-k">return</span> right
+        columns = node.columns + right.columns
+        pairs = {tree: pair <span class="tk-k">for</span> tree <span class="tk-k">in</span> rest
+                 <span class="tk-k">if</span> (pair := self.key_pair(tree, node, right))}
+
+        <span class="tk-k">def</span> test(trees):
+            <span class="tk-k">return</span> trees <span class="tk-k">and</span> Compiler(columns).condition(
+                and_all(trees), <span class="tk-s">"JOIN/ON"</span>) <span class="tk-k">or</span> <span class="tk-k">None</span>
+
+        rows = node.guess * right.guess * self.guess.share(rest)
+        <span class="tk-k">if</span> outer:
+            rows = max(rows, node.guess)
+        start = node.cost + right.cost
+        ways = [price(NestedLoop(node, right, test(rest), outer), rows,
+                      start + node.guess * right.guess * PAIR)]
+        <span class="tk-k">if</span> pairs:
+            ways.append(price(HashJoin(
+                node, right, [pair[:2] <span class="tk-k">for</span> pair <span class="tk-k">in</span> pairs.values()],
+                test([t <span class="tk-k">for</span> t <span class="tk-k">in</span> rest <span class="tk-k">if</span> t <span class="tk-k">not</span> <span class="tk-k">in</span> pairs]), outer), rows,
+                start + right.guess * BUILD + node.guess * PROBE))
+        ways += self.lookups(node, source, conditions, pairs, test, outer,
+                             rows)
+        best = min(ways, key=<span class="tk-k">lambda</span> way: way.cost)
+        best.text = show(and_all(rest)) <span class="tk-k">if</span> rest <span class="tk-k">else</span> <span class="tk-s">""</span>
+        <span class="tk-k">return</span> best
+
+    <span class="tk-k">def</span> lookups(self, node, source, conditions, pairs, test, outer, rows):
+        <span class="tk-s">"""A LookupJoin for each index that starts with the join columns."""</span>
+        <span class="tk-k">if</span> source.args <span class="tk-k">is</span> <span class="tk-k">not</span> <span class="tk-k">None</span>:
+            <span class="tk-k">return</span>
+        table = self.catalog.table(source.table)
+        size, pages = table.size()
+        miss = PAGE <span class="tk-k">if</span> pages &gt; self.catalog.pool.size <span class="tk-k">else</span> 0
+        <span class="tk-k">for</span> index <span class="tk-k">in</span> table.indexes:
+            used, keys = [], []
+            <span class="tk-k">for</span> name, type_ <span class="tk-k">in</span> zip(index.names, index.types):
+                fits = [(tree, a) <span class="tk-k">for</span> tree, (a, b, column, type_b)
+                        <span class="tk-k">in</span> pairs.items() <span class="tk-k">if</span> column == name
+                        <span class="tk-k">and</span> type_b == type_]
+                <span class="tk-k">if</span> <span class="tk-k">not</span> fits:
+                    <span class="tk-k">break</span>
+                used.append(fits[0][0])
+                keys.append(fits[0][1])
+            <span class="tk-k">if</span> keys:
+                hits = size * self.guess.share(used)
+                join = LookupJoin(node, TableScan(table, source.alias),
+                                  index, keys, test(
+                    [t <span class="tk-k">for</span> t <span class="tk-k">in</span> conditions <span class="tk-k">if</span> t <span class="tk-k">not</span> <span class="tk-k">in</span> used]), outer)
+                <span class="tk-k">yield</span> price(join, rows, node.cost + node.guess * (
+                    SEARCH + hits * (FETCH + miss)))
+</code></pre></div>
+<p>For this, <code>key_pair</code> also has to say which column is on the right side:</p>
+<div class="excerpt"><header><span><b>planner.py</b> <span class="do">Replace Planner.key_pair</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="planner.py: Replace Planner.key_pair"><code data-code>    <span class="tk-k">def</span> key_pair(self, tree, left, right):
+        <span class="tk-s">"""For a.x = b.y: a function for each side, and what b.y is."""</span>
+        <span class="tk-k">if</span> <span class="tk-k">not</span> isinstance(tree, Call) <span class="tk-k">or</span> tree.name != <span class="tk-s">"="</span>:
+            <span class="tk-k">return</span> <span class="tk-k">None</span>
+        a, b = tree.args
+        names = {column.table <span class="tk-k">for</span> column <span class="tk-k">in</span> right.columns}
+        <span class="tk-k">if</span> self.needs(a) <span class="tk-k">and</span> self.needs(a) &lt;= names:
+            a, b = b, a
+        <span class="tk-k">if</span> <span class="tk-k">not</span> self.needs(b) <span class="tk-k">or</span> <span class="tk-k">not</span> self.needs(b) &lt;= names <span class="tk-k">or</span> (
+                <span class="tk-k">not</span> self.needs(a) <span class="tk-k">or</span> self.needs(a) &amp; names):
+            <span class="tk-k">return</span> <span class="tk-k">None</span>
+        compiler = Compiler(left.columns)
+        x, y = compiler.alike(<span class="tk-s">"="</span>, [compiler.compile(a),
+                                    Compiler(right.columns).compile(b)])
+        column = b.name <span class="tk-k">if</span> isinstance(b, Column) <span class="tk-k">else</span> <span class="tk-k">None</span>
+        <span class="tk-k">return</span> x.run, y.run, column, x.type
+</code></pre></div>
+<h2 id="step-5-the-order-of-the-joins"><span class="step">Step 5</span>The order of the joins</h2>
+<p><code>FROM orders, concerts, halls</code> does not say where to begin. If only one hall matters, start there: one hall, then its few concerts, then their orders. Starting with the orders would drag 20,000 rows through every step.</p>
+<p>With three tables there are six orders, with six tables 720. There is a clever way to avoid trying them all. The cheapest way to join <code>{orders, concerts, halls}</code> ends with one of the three. What came before is the cheapest way to join the other two, and that was worked out already. So find the best way for each single table, then for each pair, then for each group of three.</p>
+<div class="excerpt"><header><span><b>planner.py</b> <span class="do">Add to the class Planner</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="planner.py: Add to the class Planner"><span class="ctx">class Planner:
+    ...
+</span><code data-code>    <span class="tk-k">def</span> best_order(self, sources, todo):
+        <span class="tk-s">"""The cheapest way to join tables, in any order."""</span>
+        todo = [(tree, self.needs(tree)) <span class="tk-k">for</span> tree <span class="tk-k">in</span> todo]
+        best = {frozenset(): <span class="tk-k">None</span>}
+        <span class="tk-k">for</span> size <span class="tk-k">in</span> range(1, len(sources) + 1):
+            <span class="tk-k">for</span> chosen <span class="tk-k">in</span> combinations(sources, size):
+                names = frozenset(source.alias <span class="tk-k">for</span> source <span class="tk-k">in</span> chosen)
+                ways = []
+                <span class="tk-k">for</span> last <span class="tk-k">in</span> chosen:
+                    before = names - {last.alias}
+                    ready = [tree <span class="tk-k">for</span> tree, needs <span class="tk-k">in</span> todo <span class="tk-k">if</span> needs &lt;= names
+                             <span class="tk-k">and</span> (last.alias <span class="tk-k">in</span> needs <span class="tk-k">or</span>
+                                  <span class="tk-k">not</span> needs <span class="tk-k">and</span> <span class="tk-k">not</span> before)]
+                    ways.append(self.join(best[before], last, ready, <span class="tk-k">False</span>))
+                best[names] = min(ways, key=<span class="tk-k">lambda</span> way: way.cost)
+        <span class="tk-k">return</span> best[names]
+</code></pre></div>
+<div class="excerpt"><header><span><b>planner.py</b> <span class="do">Add to the imports</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="planner.py: Add to the imports"><code data-code><span class="tk-k">from</span> itertools <span class="tk-k">import</span> combinations
+
+<span class="tk-k">from</span> nodes <span class="tk-k">import</span> LookupJoin
+<span class="tk-k">from</span> stats <span class="tk-k">import</span> Guess
+</code></pre></div>
+<p>A <code>LEFT JOIN</code> cannot be moved around freely, so a query that has one keeps the order in which it was written. The same goes for more than six tables.</p>
+<div class="excerpt"><header><span><b>planner.py</b> <span class="do">Replace Planner.read</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="planner.py: Replace Planner.read"><code data-code>    <span class="tk-k">def</span> read(self, select):
+        <span class="tk-s">"""The rows of the tables that satisfy WHERE."""</span>
+        <span class="tk-k">if</span> any(is_aggregate(part) <span class="tk-k">for</span> part <span class="tk-k">in</span> parts(select.where)):
+            <span class="tk-k">raise</span> DatabaseError(<span class="tk-s">"42803"</span>, <span class="tk-s">"aggregate functions are not "</span>
+                                <span class="tk-s">"allowed in WHERE"</span>)
+        sources = [self.columns(source) <span class="tk-k">for</span> source <span class="tk-k">in</span> select.tables]
+        self.all_columns = [c <span class="tk-k">for</span> columns <span class="tk-k">in</span> sources <span class="tk-k">for</span> c <span class="tk-k">in</span> columns]
+        self.guess = Guess(self.all_columns, {
+            source.alias: self.catalog.table(source.table)
+            <span class="tk-k">for</span> source <span class="tk-k">in</span> select.tables <span class="tk-k">if</span> source.args <span class="tk-k">is</span> <span class="tk-k">None</span>})
+        todo = split_and(select.where)
+        <span class="tk-k">if</span> <span class="tk-k">not</span> select.tables:
+            <span class="tk-k">return</span> self.filter(price(OneRow(), 1, 0), todo)
+        <span class="tk-k">for</span> source <span class="tk-k">in</span> select.tables:
+            <span class="tk-k">if</span> source.on <span class="tk-k">and</span> <span class="tk-k">not</span> source.left:
+                todo += split_and(source.on)       <span class="tk-c"># the same as in WHERE</span>
+        late = {source.alias <span class="tk-k">for</span> source <span class="tk-k">in</span> select.tables <span class="tk-k">if</span> source.left}
+        <span class="tk-k">if</span> <span class="tk-k">not</span> late <span class="tk-k">and</span> len(sources) &lt;= 6:
+            <span class="tk-k">return</span> self.best_order(select.tables, todo)
+        node, seen = <span class="tk-k">None</span>, set()
+        <span class="tk-k">for</span> source <span class="tk-k">in</span> select.tables:
+            seen.add(source.alias)
+            <span class="tk-k">if</span> source.left:
+                node = self.join(node, source, split_and(source.on), <span class="tk-k">True</span>)
+            <span class="tk-k">else</span>:
+                ready = [t <span class="tk-k">for</span> t <span class="tk-k">in</span> todo
+                         <span class="tk-k">if</span> self.needs(t) &lt;= seen <span class="tk-k">and</span> <span class="tk-k">not</span> self.needs(t) &amp; late]
+                todo = [t <span class="tk-k">for</span> t <span class="tk-k">in</span> todo <span class="tk-k">if</span> t <span class="tk-k">not</span> <span class="tk-k">in</span> ready]
+                node = self.join(node, source, ready, <span class="tk-k">False</span>)
+        <span class="tk-k">return</span> self.filter(node, todo)
+</code></pre></div>
+<h2 id="step-6-show-the-guesses-and-check-them"><span class="step">Step 6</span>Show the guesses, and check them</h2>
+<p><code>EXPLAIN</code> should show what the planner thinks. <code>EXPLAIN ANALYZE</code> also runs the query and shows what really happened. If the two are far apart, you have found the reason for a slow query.</p>
+<div class="excerpt"><header><span><b>nodes.py</b> <span class="do">Replace Node</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="nodes.py: Replace Node"><code data-code><span class="tk-k">class</span> Node:
+    <span class="tk-s">"""One step. `columns` describes its rows, `source` is the step below."""</span>
+    columns = ()
+    source = <span class="tk-k">None</span>
+    right = <span class="tk-k">None</span>                   <span class="tk-c"># joins have two steps below them</span>
+    guess = <span class="tk-k">None</span>                   <span class="tk-c"># how many rows the planner expects</span>
+    cost = 0
+    found = seconds = 0            <span class="tk-c"># what EXPLAIN ANALYZE measured</span>
+
+    <span class="tk-k">def</span> rows(self):
+        <span class="tk-k">raise</span> NotImplementedError
+</code></pre></div>
+<div class="excerpt"><header><span><b>explain.py</b> <span class="do">Replace the whole file</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="explain.py: Replace the whole file"><code data-code><span class="tk-s">"""EXPLAIN: a plan as text."""</span>
+<span class="tk-k">import</span> time
+
+<span class="tk-k">from</span> nodes <span class="tk-k">import</span> (Filter, HashJoin, IndexScan, LookupJoin, NestedLoop,
+                   TableScan)
+
+JOINS = {HashJoin: <span class="tk-s">"Hash join"</span>, NestedLoop: <span class="tk-s">"Nested loop"</span>,
+         LookupJoin: <span class="tk-s">"Lookup join"</span>}
+
+
+<span class="tk-k">def</span> label(node):
+    <span class="tk-k">if</span> isinstance(node, TableScan):
+        <span class="tk-k">return</span> <span class="tk-s">f"</span><span class="tk-s">Table scan on </span>{node.table.name}<span class="tk-s">"</span>
+    <span class="tk-k">if</span> isinstance(node, IndexScan):
+        <span class="tk-k">return</span> <span class="tk-s">f"</span><span class="tk-s">Index scan on </span>{node.table.name}<span class="tk-s"> using </span>{node.index.name}<span class="tk-s">"</span>
+    <span class="tk-k">if</span> isinstance(node, Filter):
+        <span class="tk-k">return</span> <span class="tk-s">f"</span><span class="tk-s">Filter: </span>{node.text}<span class="tk-s">"</span>
+    <span class="tk-k">if</span> type(node) <span class="tk-k">in</span> JOINS:
+        text = JOINS[type(node)] + (<span class="tk-s">" (left)"</span> <span class="tk-k">if</span> node.outer <span class="tk-k">else</span> <span class="tk-s">""</span>)
+        <span class="tk-k">if</span> isinstance(node, LookupJoin):
+            text += <span class="tk-s">f"</span><span class="tk-s"> on </span>{node.table.name}<span class="tk-s"> using </span>{node.index.name}<span class="tk-s">"</span>
+        <span class="tk-k">return</span> text + (<span class="tk-s">f"</span><span class="tk-s">: </span>{node.text}<span class="tk-s">"</span> <span class="tk-k">if</span> node.text <span class="tk-k">else</span> <span class="tk-s">""</span>)
+    <span class="tk-k">return</span> type(node).__name__
+
+
+<span class="tk-k">def</span> explain(node, measured=<span class="tk-k">False</span>, depth=0):
+    line = <span class="tk-s">"   "</span> * depth + (<span class="tk-s">"-&gt; "</span> <span class="tk-k">if</span> depth <span class="tk-k">else</span> <span class="tk-s">""</span>) + label(node)
+    <span class="tk-k">if</span> node.guess <span class="tk-k">is</span> <span class="tk-k">not</span> <span class="tk-k">None</span>:
+        line += <span class="tk-s">f"</span><span class="tk-s">  (guess </span>{node.guess:<span class="tk-s">.0f</span>}<span class="tk-s"> rows, cost </span>{node.cost:<span class="tk-s">.0f</span>}<span class="tk-s">)</span><span class="tk-s">"</span>
+    <span class="tk-k">if</span> measured:
+        line += <span class="tk-s">f"</span><span class="tk-s">  (found </span>{node.found}<span class="tk-s">, </span>{node.seconds * 1000:<span class="tk-s">.1f</span>}<span class="tk-s"> ms)</span><span class="tk-s">"</span>
+    <span class="tk-k">yield</span> line
+    <span class="tk-k">for</span> child <span class="tk-k">in</span> (node.source, node.right):
+        <span class="tk-k">if</span> child:
+            <span class="tk-k">yield</span> <span class="tk-k">from</span> explain(child, measured, depth + 1)
+
+
+<span class="tk-k">def</span> measure(node):
+    <span class="tk-s">"""Make a step count its rows and the time until they are there."""</span>
+    plain = node.rows
+
+    <span class="tk-k">def</span> rows():
+        source = iter(plain())
+        <span class="tk-k">while</span> <span class="tk-k">True</span>:
+            start = time.perf_counter()
+            row = next(source, <span class="tk-k">None</span>)
+            node.seconds += time.perf_counter() - start
+            <span class="tk-k">if</span> row <span class="tk-k">is</span> <span class="tk-k">None</span>:
+                <span class="tk-k">return</span>
+            node.found += 1
+            <span class="tk-k">yield</span> row
+
+    node.rows = rows
+    <span class="tk-k">for</span> child <span class="tk-k">in</span> (node.source, node.right):
+        <span class="tk-k">if</span> child:
+            measure(child)
+</code></pre></div>
+<p>The time of a step includes the steps below it, since it waits for them.</p>
+<div class="excerpt"><header><span><b>sql.py</b> <span class="do">Replace Explain</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="sql.py: Replace Explain"><code data-code>@dataclass
+<span class="tk-k">class</span> Explain:
+    query: object
+    analyze: bool = <span class="tk-k">False</span>          <span class="tk-c"># run it too</span>
+
+
+@dataclass
+<span class="tk-k">class</span> Analyze:
+    table: str = <span class="tk-k">None</span>              <span class="tk-c"># or all of them</span>
+</code></pre></div>
+<div class="excerpt"><header><span><b>sql.py</b> <span class="do">Replace Parser.parse_explain</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="sql.py: Replace Parser.parse_explain"><code data-code>    <span class="tk-k">def</span> parse_explain(self):
+        analyze = bool(self.accept(<span class="tk-s">"analyze"</span>))
+        <span class="tk-k">return</span> Explain(self.statement(), analyze)
+
+    <span class="tk-k">def</span> parse_analyze(self):
+        <span class="tk-k">if</span> self.tokens[self.at].kind <span class="tk-k">in</span> (<span class="tk-s">"word"</span>, <span class="tk-s">"name"</span>):
+            <span class="tk-k">return</span> Analyze(self.name())
+        <span class="tk-k">return</span> Analyze()
+</code></pre></div>
+<div class="excerpt"><header><span><b>database.py</b> <span class="do">Replace Database.run_explain</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="database.py: Replace Database.run_explain"><code data-code>    <span class="tk-k">def</span> run_explain(self, statement):
+        <span class="tk-k">if</span> <span class="tk-k">not</span> isinstance(statement.query, Select):
+            <span class="tk-k">raise</span> DatabaseError(<span class="tk-s">"0A000"</span>, <span class="tk-s">"EXPLAIN only knows SELECT"</span>)
+        node, _ = self.plan(statement.query)
+        <span class="tk-k">if</span> statement.analyze:
+            measure(node)
+            <span class="tk-k">for</span> _ <span class="tk-k">in</span> node.rows():
+                <span class="tk-k">pass</span>
+        <span class="tk-k">return</span> Result(<span class="tk-s">"EXPLAIN"</span>, [(<span class="tk-s">"QUERY PLAN"</span>, TEXT)],
+                      [(line,) <span class="tk-k">for</span> line <span class="tk-k">in</span> explain(node, statement.analyze)])
+
+    <span class="tk-k">def</span> run_analyze(self, statement):
+        tables = ([self.catalog.table(statement.table)] <span class="tk-k">if</span> statement.table
+                  <span class="tk-k">else</span> list(self.catalog.tables.values()))
+        <span class="tk-k">for</span> table <span class="tk-k">in</span> tables:
+            self.catalog.analyze(table, list(table.scan()))
+        <span class="tk-k">return</span> Result(<span class="tk-s">"ANALYZE"</span>)
+</code></pre></div>
+<div class="excerpt"><header><span><b>database.py</b> <span class="do">Add to the imports</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="database.py: Add to the imports"><code data-code><span class="tk-k">from</span> explain <span class="tk-k">import</span> measure
+</code></pre></div>
+<h2 id="see-it-work">See it work</h2>
+<p>Make a larger shop, with 200 concerts and 20,000 orders.</p>
+<div class="excerpt is-plain"><pre tabindex="0" role="region" aria-label="Terminal"><code data-code>nightowl=&gt; CREATE TABLE concerts (id integer PRIMARY KEY, band text, hall text);
+CREATE TABLE
+nightowl=&gt; INSERT INTO concerts SELECT n, 'Band ' || n, 'Hall ' || n % 10 FROM generate_series(1, 200) AS n;
+INSERT 0 200
+nightowl=&gt; CREATE TABLE orders (id integer PRIMARY KEY, concert_id integer, buyer text, price integer);
+CREATE TABLE
+nightowl=&gt; INSERT INTO orders SELECT n, 1 + n * 7919 % 200, 'Buyer ' || n, n * 7919 % 10000 FROM generate_series(1, 20000) AS n;
+INSERT 0 20000
+nightowl=&gt; CREATE INDEX ON orders (price);
+CREATE INDEX
+nightowl=&gt; CREATE INDEX ON orders (concert_id);
+CREATE INDEX
+nightowl=&gt; ANALYZE;
+ANALYZE
+nightowl=&gt; EXPLAIN SELECT * FROM orders WHERE price &lt; 100;
+                                    QUERY PLAN
+-----------------------------------------------------------------------------------
+ Project
+    -&gt; Filter: price &lt; 100  (guess 392 rows, cost 1236)
+       -&gt; Index scan on orders using orders_price_idx  (guess 392 rows, cost 1196)
+(3 rows)
+
+nightowl=&gt; EXPLAIN SELECT * FROM orders WHERE price &gt; 2000;
+                          QUERY PLAN
+---------------------------------------------------------------
+ Project
+    -&gt; Filter: price &gt; 2000  (guess 15686 rows, cost 22000)
+       -&gt; Table scan on orders  (guess 20000 rows, cost 20000)
+(3 rows)
+
+nightowl=&gt; EXPLAIN SELECT o.buyer FROM orders o JOIN concerts c ON o.concert_id = c.id WHERE c.id = 17;
+                                                QUERY PLAN
+----------------------------------------------------------------------------------------------------------
+ Project
+    -&gt; Lookup join on orders using orders_concert_id_idx: o.concert_id = c.id  (guess 100 rows, cost 343)
+       -&gt; Filter: c.id = 17  (guess 1 rows, cost 23)
+          -&gt; Index scan on concerts using concerts_pkey  (guess 1 rows, cost 23)
+(4 rows)
+
+nightowl=&gt; EXPLAIN SELECT o.buyer FROM orders o JOIN concerts c ON o.concert_id = c.id WHERE o.price &gt; 2000;
+                              QUERY PLAN
+----------------------------------------------------------------------
+ Project
+    -&gt; Hash join: o.concert_id = c.id  (guess 15686 rows, cost 27006)
+       -&gt; Filter: o.price &gt; 2000  (guess 15686 rows, cost 22000)
+          -&gt; Table scan on orders  (guess 20000 rows, cost 20000)
+       -&gt; Table scan on concerts  (guess 200 rows, cost 200)
+(5 rows)
+</code></pre></div>
+<p>The same query gets a different plan when a number in it changes. Now compare with reality. This is from my laptop, and your times will differ:</p>
+<div class="excerpt is-plain"><pre tabindex="0" role="region" aria-label="Terminal"><code data-code>nightowl=&gt; EXPLAIN ANALYZE SELECT o.buyer FROM orders o JOIN concerts c ON o.concert_id = c.id WHERE c.hall = 'Hall 3' AND o.price &lt; 500;
+                                                  QUERY PLAN
+-------------------------------------------------------------------------------------------------------------
+ Project  (found 100, 9.0 ms)
+    -&gt; Hash join: o.concert_id = c.id  (guess 118 rows, cost 4250)  (found 100, 8.9 ms)
+       -&gt; Filter: o.price &lt; 500  (guess 1176 rows, cost 3667)  (found 1000, 6.7 ms)
+          -&gt; Index scan on orders using orders_price_idx  (guess 1176 rows, cost 3549)  (found 1000, 5.0 ms)
+       -&gt; Filter: c.hall = 'Hall 3'  (guess 20 rows, cost 220)  (found 20, 0.9 ms)
+          -&gt; Table scan on concerts  (guess 200 rows, cost 200)  (found 200, 0.5 ms)
+(6 rows)
+</code></pre></div>
+<p>The guesses are not exact, and they are close enough to choose well.</p>
+<div class="excerpt is-plain"><pre tabindex="0" role="region" aria-label="Terminal"><code data-code>python check.py 8
+</code></pre></div>
+<h2 id="common-traps">Common traps</h2>
+<div class="trap"><p><strong>Statistics that are out of date.</strong> After a large import, the summary still describes the old table. If a plan looks absurd, run <code>ANALYZE</code> first. PostgreSQL does it by itself after a while, and in chapter 12 so will yours.</p></div>
+<div class="trap"><p><strong>A function around the column.</strong> <code>WHERE lower(buyer) = 'ana'</code> cannot use an index on <code>buyer</code>. The index is sorted by <code>buyer</code>, and nobody knows where the lower-case version would be.</p></div>
+<div class="trap"><p><strong>Trusting the cost.</strong> A cost of 5,000 is not a time. It only makes sense in comparison with the cost of another plan for the same query.</p></div>
+<h2 id="how-postgresql-does-it">How PostgreSQL does it</h2>
+<ul><li><strong>A sample.</strong> PostgreSQL’s <code>ANALYZE</code> looks at 30,000 random rows and not at all of them, however large the table is. Yours reads everything.</li><li><strong>Other prices.</strong> By default, PostgreSQL assumes that a random page costs four times as much as the next one in a row. This fitted spinning disks. On fast disks people lower the number, which is called <code>random_page_cost</code>.</li><li><strong>Something in between.</strong> For a medium number of rows, PostgreSQL collects the addresses first, sorts them by page and then reads each page once. This is a <em>bitmap scan</em>. Yours can only choose between the two extremes.</li><li><strong>Many tables.</strong> The method from step 5 is in PostgreSQL too, and it looks at more shapes of join trees than yours. From 12 tables on, PostgreSQL switches to a method that tries random orders, because the exact one takes too long.</li></ul>
+<h2 id="say-it-out-loud">Say it out loud</h2>
+<div class="qa"><div class="row"><span class="lab">IN:</span><span class="q">A query is slow although there is an index on the column. What could be the reason?</span></div><div class="row"><span class="lab">OUT:</span><div class="a">The planner may have decided against the index on purpose, because a large part of the rows matches and reading the table is cheaper. Or its guess is wrong, because the statistics are old or because two conditions depend on each other. <code>EXPLAIN ANALYZE</code> shows the guessed and the real number of rows side by side. Another reason is that the condition uses a function of the column, so the index does not fit.</div></div></div>
+<h2 id="test-yourself">Test yourself</h2>
+<details><summary>A column has 1,000 rows and 4 different values, equally common. How many rows does the planner expect for &lt;code&gt;x = 3&lt;/code&gt;?</summary>
+<ol><li>All four values are in the list of common values, each with a quarter of the rows.</li></ol>
+</details>
+<details><summary>Why is a histogram with parts of equal &lt;em&gt;count&lt;/em&gt; better than one with parts of equal &lt;em&gt;width&lt;/em&gt;?</summary>
+<p>If most prices lie between 20 and 60, equal widths would put nearly all rows into one or two parts. With equal counts, every part is equally precise in terms of rows.</p>
+</details>
+<details><summary>The planner guesses 10 rows, and there are 100,000. What can go wrong?</summary>
+<p>It may pick a nested loop or an index, which are ideal for 10 rows and terrible for 100,000. Guessing too low is usually worse than guessing too high.</p>
+</details>
+<div class="done"><p>Does <code>python check.py 8</code> say that all passed? Then this chapter is done. Your progress stays in this browser.</p><button class="btn" type="button" data-finish="08_plan" hidden>Mark as done</button></div>
+</div>
+</article>
+<nav class="pager measure" aria-label="Before and next"><a href="join.html"><small>&larr; Before</small>Two tables</a><a href="transactions.html"><small>Next &rarr;</small>All or nothing</a></nav>
+<footer class="footer">
+<span>An independent guide, not connected to the PostgreSQL project. For learning, not for real data.</span>
+<span><a href="https://github.com/JeyaVardhan-L/Make-your-own-Database/blob/main/LICENSE">MIT license</a> · <a href="https://github.com/JeyaVardhan-L/Make-your-own-Database/issues">Report a mistake</a></span>
+</footer>
+</main>
+<script src="assets/site.js" defer></script>
+<script src="assets/figures.js" defer></script>
+</body>
+</html>

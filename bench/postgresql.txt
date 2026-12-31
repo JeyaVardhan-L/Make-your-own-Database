@@ -1,0 +1,12 @@
+server version 16.15, 10000 rows, Windows, 12 processors
+                                        half   99 of 100
+INSERT, 1 at a time                  0.27 ms     0.82 ms   1469 per second
+INSERT, 8 at a time                  0.73 ms     2.85 ms   4914 per second
+SELECT by primary key                0.17 ms     0.50 ms   
+search, no index                     4.04 ms     4.61 ms   recall 1.000
+building the index took 3.8 s
+search, ef_search = 10               0.52 ms     1.16 ms   recall 0.795
+search, ef_search = 20               0.66 ms     1.23 ms   recall 0.900
+search, ef_search = 40               0.86 ms     1.38 ms   recall 0.959
+search, ef_search = 80               1.08 ms     1.75 ms   recall 0.993
+search, ef_search = 160              1.61 ms     2.41 ms   recall 0.999

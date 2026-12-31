@@ -1,0 +1,557 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>5. Run a query · Build a database</title>
+<meta name="description" content="Build small steps that hand rows to each other, and answer the owner’s first real question.">
+<link rel="canonical" href="https://jeyavardhan-l.github.io/Make-your-own-Database/run.html">
+<meta property="og:title" content="5. Run a query · Build a database">
+<meta property="og:description" content="Build small steps that hand rows to each other, and answer the owner’s first real question.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://jeyavardhan-l.github.io/Make-your-own-Database/run.html">
+<link rel="icon" href="assets/icon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&amp;family=Source+Serif+4:ital,opsz,wght@0,8..60,400;0,8..60,500;0,8..60,600;1,8..60,400&amp;display=swap">
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to the text</a>
+<header class="topbar">
+<a class="brand" href="index.html">Build a database <span>/ field guide</span></a>
+<nav class="nav" aria-label="Main"><a href="index.html">Guide</a><a href="start.html">Start</a><a href="https://github.com/JeyaVardhan-L/Make-your-own-Database">GitHub</a></nav>
+</header>
+<main class="page" id="main">
+<div class="backbar"><a class="backlink" href="index.html#contents">&larr; Contents</a></div>
+<div class="divider">05 &middot; Run a query</div>
+<article>
+<header class="chapter-head"><span class="num">CHAPTER 05</span><h1>Run a query</h1><p class="lede">Build small steps that hand rows to each other, and answer the owner’s first real question.</p></header>
+<div class="prose">
+<details class="jump"><summary>On this page</summary><ol><li><a href="#steps-that-pull">Steps that pull</a></li><li><a href="#step-1-the-simple-steps">Step 1: the simple steps</a></li><li><a href="#step-2-sort">Step 2: sort</a></li><li><a href="#step-3-groups">Step 3: groups</a></li><li><a href="#step-4-more-sql">Step 4: more SQL</a></li><li><a href="#step-5-the-planner">Step 5: the planner</a></li><li><a href="#step-6-use-it">Step 6: use it</a></li><li><a href="#see-it-work">See it work</a></li><li><a href="#common-traps">Common traps</a></li><li><a href="#how-postgresql-does-it">How PostgreSQL does it</a></li><li><a href="#say-it-out-loud">Say it out loud</a></li><li><a href="#test-yourself">Test yourself</a></li></ol></details>
+<p>“How much did we sell per concert, best one first?” the owner asks. Your database can filter rows and calculate with them, one row at a time. This question needs more. Rows have to be collected in groups, added up and sorted.</p>
+<p>You could write one large function for all of that. It would have to deal with every combination: with groups or without, sorted or not, with a limit or without. There is a better way.</p>
+<h2 id="steps-that-pull">Steps that pull</h2>
+<p>Build each ability as a separate step. One step reads a table. One lets only certain rows pass. One groups, one sorts, one stops after ten rows. A query is a chain of such steps, and each step gets its rows from the one below.</p>
+<p>Who moves the rows along? The step at the top asks the one below for a row. That one asks the next, down to the table. So rows are <em>pulled</em>, one at a time, and only when somebody wants them.</p>
+<figure class="fig" id="pull"><span class="fig-label">FIG_011</span><div class="fig-body" data-fig="pull"><noscript>This figure needs JavaScript.</noscript></div><figcaption><b>Rows on request</b> Ask for one row after another. Watch how many rows the bottom step has to read, and what happens when the limit is reached.</figcaption></figure>
+<p>This has two advantages. No step needs all rows in memory if it can work on them one by one. And when the top step has enough, everything below stops as well.</p>
+<p>Python has the right tool for this built in: a generator. <code>yield</code> hands over one row and waits until somebody asks for the next.</p>
+<h2 id="step-1-the-simple-steps"><span class="step">Step 1</span>The simple steps</h2>
+<div class="excerpt"><header><span><b>nodes.py</b> <span class="do">New file</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="nodes.py: New file"><code data-code><span class="tk-s">"""The runner: small steps that pull rows from one another."""</span>
+<span class="tk-k">import</span> heapq
+
+
+<span class="tk-k">class</span> Node:
+    <span class="tk-s">"""One step. `columns` describes its rows, `source` is the step below."""</span>
+    columns = ()
+    source = <span class="tk-k">None</span>
+    right = <span class="tk-k">None</span>                   <span class="tk-c"># joins have two steps below them</span>
+
+    <span class="tk-k">def</span> rows(self):
+        <span class="tk-k">raise</span> NotImplementedError
+
+
+<span class="tk-k">class</span> OneRow(Node):
+    <span class="tk-s">"""For a SELECT without a table."""</span>
+
+    <span class="tk-k">def</span> rows(self):
+        <span class="tk-k">yield</span> ()
+
+
+<span class="tk-k">class</span> TableScan(Node):
+    <span class="tk-k">def</span> __init__(self, table, alias):
+        self.table, self.columns = table, table.columns(alias)
+
+    <span class="tk-k">def</span> rows(self):
+        <span class="tk-k">return</span> self.table.scan()
+
+
+<span class="tk-k">class</span> Filter(Node):
+    <span class="tk-k">def</span> __init__(self, source, condition):
+        self.source, self.columns = source, source.columns
+        self.condition = condition
+
+    <span class="tk-k">def</span> rows(self):
+        <span class="tk-k">for</span> row <span class="tk-k">in</span> self.source.rows():
+            <span class="tk-k">if</span> self.condition(row) <span class="tk-k">is</span> <span class="tk-k">True</span>:
+                <span class="tk-k">yield</span> row
+
+
+<span class="tk-k">class</span> Project(Node):
+    <span class="tk-s">"""Calculates the values that were asked for."""</span>
+
+    <span class="tk-k">def</span> __init__(self, source, outputs, columns):
+        self.source, self.outputs, self.columns = source, outputs, columns
+
+    <span class="tk-k">def</span> rows(self):
+        <span class="tk-k">for</span> row <span class="tk-k">in</span> self.source.rows():
+            <span class="tk-k">yield</span> tuple([output(row) <span class="tk-k">for</span> output <span class="tk-k">in</span> self.outputs])
+
+
+<span class="tk-k">class</span> Limit(Node):
+    <span class="tk-k">def</span> __init__(self, source, count, skip):
+        self.source, self.columns = source, source.columns
+        self.count, self.skip = count, skip
+
+    <span class="tk-k">def</span> rows(self):
+        <span class="tk-k">if</span> self.count == 0:
+            <span class="tk-k">return</span>
+        <span class="tk-k">for</span> n, row <span class="tk-k">in</span> enumerate(self.source.rows(), 1):
+            <span class="tk-k">if</span> n &gt; self.skip:
+                <span class="tk-k">yield</span> row
+            <span class="tk-k">if</span> self.count <span class="tk-k">is</span> <span class="tk-k">not</span> <span class="tk-k">None</span> <span class="tk-k">and</span> n == self.skip + self.count:
+                <span class="tk-k">return</span>
+
+
+<span class="tk-k">class</span> Distinct(Node):
+    <span class="tk-k">def</span> __init__(self, source):
+        self.source, self.columns = source, source.columns
+
+    <span class="tk-k">def</span> rows(self):
+        seen = set()
+        <span class="tk-k">for</span> row <span class="tk-k">in</span> self.source.rows():
+            <span class="tk-k">if</span> row <span class="tk-k">not</span> <span class="tk-k">in</span> seen:
+                seen.add(row)
+                <span class="tk-k">yield</span> row
+</code></pre></div>
+<p><code>Limit</code> stops right after its last row. It does not ask for one more just to find out that it is finished.</p>
+<h2 id="step-2-sort"><span class="step">Step 2</span>Sort</h2>
+<p>Sorting is different. The smallest row might come last, so this step has to pull everything before it can hand over anything.</p>
+<div class="excerpt"><header><span><b>nodes.py</b> <span class="do">Add to the end</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="nodes.py: Add to the end"><code data-code><span class="tk-k">class</span> Sort(Node):
+    <span class="tk-s">"""`keys` holds a function and a direction for each part of the order."""</span>
+
+    <span class="tk-k">def</span> __init__(self, source, keys, limit=<span class="tk-k">None</span>):
+        self.source, self.columns = source, source.columns
+        self.keys, self.limit = keys, limit
+
+    <span class="tk-k">def</span> rows(self):
+        down = self.keys[0][1]
+        <span class="tk-k">if</span> self.limit <span class="tk-k">is</span> <span class="tk-k">not</span> <span class="tk-k">None</span> <span class="tk-k">and</span> all(d == down <span class="tk-k">for</span> _, d <span class="tk-k">in</span> self.keys):
+            best = heapq.nlargest <span class="tk-k">if</span> down <span class="tk-k">else</span> heapq.nsmallest
+            <span class="tk-k">return</span> iter(best(self.limit, self.source.rows(), self.all_keys))
+        rows = list(self.source.rows())
+        <span class="tk-k">for</span> run, down <span class="tk-k">in</span> reversed(self.keys):
+            rows.sort(key=<span class="tk-k">lambda</span> row: null_last(run(row)), reverse=down)
+        <span class="tk-k">return</span> iter(rows)
+
+    <span class="tk-k">def</span> all_keys(self, row):
+        <span class="tk-k">return</span> [null_last(run(row)) <span class="tk-k">for</span> run, _ <span class="tk-k">in</span> self.keys]
+
+
+<span class="tk-k">def</span> null_last(value):
+    <span class="tk-s">"""NULL cannot be compared. Treat it as larger than everything."""</span>
+    <span class="tk-k">return</span> (value <span class="tk-k">is</span> <span class="tk-k">None</span>, value)
+</code></pre></div>
+<p>Sorting by two things works from back to front: first by the less important one, then by the more important one. Python’s <code>sort</code> keeps rows with equal keys in their old order, so the first round is not lost.</p>
+<p>If only the ten best rows are wanted, there is no need to sort everything. <code>heapq</code> keeps the best ten seen so far and forgets the rest.</p>
+<h2 id="step-3-groups"><span class="step">Step 3</span>Groups</h2>
+<figure class="fig" id="groups"><span class="fig-label">FIG_012</span><div class="fig-body" data-fig="groups"><noscript>This figure needs JavaScript.</noscript></div><figcaption><b>Sales per concert</b> Send in one order after another. Every group keeps only a few numbers, however many orders it gets.</figcaption></figure>
+<p>You do not have to keep the orders of a group to add them up. A running total is enough. Every function has a small state, a step that takes in one more value, and a finish.</p>
+<div class="excerpt"><header><span><b>nodes.py</b> <span class="do">Add to the end</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="nodes.py: Add to the end"><code data-code>AGGREGATES = {                     <span class="tk-c"># name: what to do with one more value</span>
+    <span class="tk-s">"count"</span>: <span class="tk-k">lambda</span> state, value: (state <span class="tk-k">or</span> 0) + 1,
+    <span class="tk-s">"sum"</span>: <span class="tk-k">lambda</span> state, value: value <span class="tk-k">if</span> state <span class="tk-k">is</span> <span class="tk-k">None</span> <span class="tk-k">else</span> state + value,
+    <span class="tk-s">"min"</span>: <span class="tk-k">lambda</span> state, value: value <span class="tk-k">if</span> state <span class="tk-k">is</span> <span class="tk-k">None</span> <span class="tk-k">else</span> min(state, value),
+    <span class="tk-s">"max"</span>: <span class="tk-k">lambda</span> state, value: value <span class="tk-k">if</span> state <span class="tk-k">is</span> <span class="tk-k">None</span> <span class="tk-k">else</span> max(state, value),
+    <span class="tk-s">"avg"</span>: <span class="tk-k">lambda</span> state, value: (value, 1) <span class="tk-k">if</span> state <span class="tk-k">is</span> <span class="tk-k">None</span>
+    <span class="tk-k">else</span> (state[0] + value, state[1] + 1),
+}
+
+
+<span class="tk-k">def</span> finish(name, state):
+    <span class="tk-k">if</span> name == <span class="tk-s">"count"</span>:
+        <span class="tk-k">return</span> state <span class="tk-k">or</span> 0
+    <span class="tk-k">if</span> name == <span class="tk-s">"avg"</span> <span class="tk-k">and</span> state:
+        <span class="tk-k">return</span> state[0] / state[1]
+    <span class="tk-k">return</span> state
+
+
+<span class="tk-k">class</span> Aggregate(Node):
+    <span class="tk-s">"""`groups` are functions, `calls` pairs of a name and a function."""</span>
+
+    <span class="tk-k">def</span> __init__(self, source, groups, calls, columns):
+        self.source, self.groups = source, groups
+        self.calls, self.columns = calls, columns
+
+    <span class="tk-k">def</span> rows(self):
+        found = {}                 <span class="tk-c"># the values of a group -&gt; its states</span>
+        <span class="tk-k">if</span> <span class="tk-k">not</span> self.groups:
+            found[()] = [<span class="tk-k">None</span>] * len(self.calls)    <span class="tk-c"># one group, even if empty</span>
+        <span class="tk-k">for</span> row <span class="tk-k">in</span> self.source.rows():
+            key = tuple([group(row) <span class="tk-k">for</span> group <span class="tk-k">in</span> self.groups])
+            states = found.get(key)
+            <span class="tk-k">if</span> states <span class="tk-k">is</span> <span class="tk-k">None</span>:
+                states = found[key] = [<span class="tk-k">None</span>] * len(self.calls)
+            <span class="tk-k">for</span> i, (name, value) <span class="tk-k">in</span> enumerate(self.calls):
+                value = value(row)
+                <span class="tk-k">if</span> value <span class="tk-k">is</span> <span class="tk-k">not</span> <span class="tk-k">None</span>:
+                    states[i] = AGGREGATES[name](states[i], value)
+        <span class="tk-k">for</span> key, states <span class="tk-k">in</span> found.items():
+            <span class="tk-k">yield</span> key + tuple([finish(name, state) <span class="tk-k">for</span> (name, _), state
+                               <span class="tk-k">in</span> zip(self.calls, states)])
+</code></pre></div>
+<p>NULL values are skipped. The average of 10, 20 and NULL is 15, because the missing one is not a zero.</p>
+<p>A question without groups, such as <code>SELECT count(*) FROM orders</code>, always gets one row, even when the table is empty.</p>
+<h2 id="step-4-more-sql"><span class="step">Step 4</span>More SQL</h2>
+<p>The parser has to learn the new words. Replace <code>Select</code> and the method that reads it:</p>
+<div class="excerpt"><header><span><b>sql.py</b> <span class="do">Replace Select</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="sql.py: Replace Select"><code data-code><span class="tk-k">class</span> From(NamedTuple):
+    <span class="tk-s">"""A table in a query, and the name it goes by there."""</span>
+    table: str
+    alias: str
+
+
+<span class="tk-k">class</span> Order(NamedTuple):
+    tree: object
+    down: bool                     <span class="tk-c"># DESC</span>
+
+
+@dataclass
+<span class="tk-k">class</span> Select:
+    items: list
+    tables: list
+    where: object = <span class="tk-k">None</span>
+    groups: list = ()
+    having: object = <span class="tk-k">None</span>
+    order: list = ()
+    limit: int = <span class="tk-k">None</span>
+    skip: int = 0                  <span class="tk-c"># OFFSET</span>
+    distinct: bool = <span class="tk-k">False</span>
+</code></pre></div>
+<div class="excerpt"><header><span><b>sql.py</b> <span class="do">Replace Parser.parse_select</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="sql.py: Replace Parser.parse_select"><code data-code>    <span class="tk-k">def</span> parse_select(self):
+        distinct = bool(self.accept(<span class="tk-s">"distinct"</span>))
+        select = Select(self.list_of(self.item), [], distinct=distinct)
+        <span class="tk-k">if</span> self.accept(<span class="tk-s">"from"</span>):
+            select.tables = self.tables()
+        <span class="tk-k">if</span> self.accept(<span class="tk-s">"where"</span>):
+            select.where = self.expression()
+        <span class="tk-k">if</span> self.accept(<span class="tk-s">"group"</span>):
+            self.expect(<span class="tk-s">"by"</span>)
+            select.groups = self.list_of(self.expression)
+        <span class="tk-k">if</span> self.accept(<span class="tk-s">"having"</span>):
+            select.having = self.expression()
+        <span class="tk-k">if</span> self.accept(<span class="tk-s">"order"</span>):
+            self.expect(<span class="tk-s">"by"</span>)
+            select.order = self.list_of(self.order)
+        <span class="tk-k">if</span> self.accept(<span class="tk-s">"limit"</span>):
+            select.limit = self.whole_number()
+        <span class="tk-k">if</span> self.accept(<span class="tk-s">"offset"</span>):
+            select.skip = self.whole_number()
+        <span class="tk-k">return</span> select
+
+    <span class="tk-k">def</span> tables(self):
+        <span class="tk-k">return</span> [self.source()]
+
+    <span class="tk-k">def</span> source(self):
+        name = self.name()
+        token = self.tokens[self.at]
+        <span class="tk-k">if</span> self.accept(<span class="tk-s">"as"</span>) <span class="tk-k">or</span> token.kind == <span class="tk-s">"name"</span> <span class="tk-k">or</span> (
+                token.kind == <span class="tk-s">"word"</span> <span class="tk-k">and</span> token.value <span class="tk-k">not</span> <span class="tk-k">in</span> RESERVED):
+            <span class="tk-k">return</span> From(name, self.name())
+        <span class="tk-k">return</span> From(name, name)
+
+    <span class="tk-k">def</span> order(self):
+        tree = self.expression()
+        <span class="tk-k">return</span> Order(tree, self.accept(<span class="tk-s">"asc"</span>, <span class="tk-s">"desc"</span>) == <span class="tk-s">"desc"</span>)
+
+    <span class="tk-k">def</span> whole_number(self):
+        token = self.tokens[self.at]
+        <span class="tk-k">if</span> token.kind != <span class="tk-s">"number"</span> <span class="tk-k">or</span> <span class="tk-k">not</span> token.value.isdigit():
+            self.wrong()
+        self.at += 1
+        <span class="tk-k">return</span> int(token.value)
+</code></pre></div>
+<p>After grouping, a row looks different. It no longer has a buyer or a price. It has the values of the group and the results. An expression that comes later has to point into this new row. For that, trees get one more kind of node, and a helper that makes a changed copy of a tree:</p>
+<div class="excerpt"><header><span><b>sql.py</b> <span class="do">Add to the end</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="sql.py: Add to the end"><code data-code>@dataclass(frozen=<span class="tk-k">True</span>)
+<span class="tk-k">class</span> Slot:
+    <span class="tk-s">"""Value number `index` of a row, whatever it is called."""</span>
+    index: int
+    type: Type
+    name: str
+
+
+<span class="tk-k">def</span> change(tree, step):
+    <span class="tk-s">"""A copy of a tree. `step` gives a new part, or None to go on."""</span>
+    new = step(tree)
+    <span class="tk-k">if</span> new <span class="tk-k">is</span> <span class="tk-k">not</span> <span class="tk-k">None</span>:
+        <span class="tk-k">return</span> new
+    <span class="tk-k">if</span> isinstance(tree, Call):
+        <span class="tk-k">return</span> Call(tree.name, tuple(change(arg, step) <span class="tk-k">for</span> arg <span class="tk-k">in</span> tree.args))
+    <span class="tk-k">if</span> isinstance(tree, Cast):
+        <span class="tk-k">return</span> Cast(change(tree.value, step), tree.type)
+    <span class="tk-k">return</span> tree
+
+
+<span class="tk-k">def</span> parts(tree):
+    <span class="tk-s">"""Every node of a tree."""</span>
+    <span class="tk-k">yield</span> tree
+    <span class="tk-k">for</span> part <span class="tk-k">in</span> (tree.args <span class="tk-k">if</span> isinstance(tree, Call)
+                 <span class="tk-k">else</span> [tree.value] <span class="tk-k">if</span> isinstance(tree, Cast) <span class="tk-k">else</span> ()):
+        <span class="tk-k">yield</span> <span class="tk-k">from</span> parts(part)
+</code></pre></div>
+<div class="excerpt"><header><span><b>expressions.py</b> <span class="do">Add to the class Compiler</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="expressions.py: Add to the class Compiler"><span class="ctx">class Compiler:
+    ...
+</span><code data-code>    <span class="tk-k">def</span> compile_slot(self, tree):
+        <span class="tk-k">return</span> Typed(operator.itemgetter(tree.index), tree.type)
+
+    <span class="tk-k">def</span> slot(self, tree):
+        <span class="tk-s">"""For `change`: turn each column into its position in the row."""</span>
+        <span class="tk-k">if</span> isinstance(tree, Column):
+            index = self.compile_column(tree).run(range(len(self.columns)))
+            <span class="tk-k">return</span> Slot(index, self.columns[index].type, tree.name)
+</code></pre></div>
+<div class="excerpt"><header><span><b>expressions.py</b> <span class="do">Add to the imports</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="expressions.py: Add to the imports"><code data-code><span class="tk-k">from</span> sql <span class="tk-k">import</span> Column, Slot
+</code></pre></div>
+<p>The line with <code>range</code> is a small trick. It gives the compiled column a “row” that contains 0, 1, 2 and so on, so the value that comes out is the position.</p>
+<h2 id="step-5-the-planner"><span class="step">Step 5</span>The planner</h2>
+<p>Something has to turn the tree of a query into a chain of steps. That is the job of the <em>planner</em>. For now it always follows the same recipe. From the next chapter on it will have choices to make.</p>
+<p>The order of the steps is the order in which SQL works, and it is not the order in which you write a query:</p>
+<ol><li><code>FROM</code> reads the rows.</li><li><code>WHERE</code> filters them.</li><li><code>GROUP BY</code> groups them, and <code>HAVING</code> filters the groups.</li><li><code>SELECT</code> calculates the values.</li><li><code>DISTINCT</code>, <code>ORDER BY</code> and <code>LIMIT</code> finish the result.</li></ol>
+<p>This explains a common surprise. <code>WHERE</code> cannot use <code>sum(price)</code>, because the groups do not exist yet when <code>WHERE</code> runs.</p>
+<div class="excerpt"><header><span><b>planner.py</b> <span class="do">New file</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="planner.py: New file"><code data-code><span class="tk-s">"""The planner: from the tree of a query to steps that find the answer."""</span>
+<span class="tk-k">from</span> errors <span class="tk-k">import</span> DatabaseError
+<span class="tk-k">from</span> expressions <span class="tk-k">import</span> Compiler, Typed, Visible
+<span class="tk-k">from</span> nodes <span class="tk-k">import</span> (AGGREGATES, Aggregate, Distinct, Filter, Limit, OneRow,
+                   Project, Sort, TableScan)
+<span class="tk-k">from</span> sql <span class="tk-k">import</span> (Call, Column, Constant, Item, Slot, Star, change, parts,
+                 title)
+<span class="tk-k">from</span> values <span class="tk-k">import</span> (BIGINT, DOUBLE, INTEGER, NUMBERS, TEXT, UNKNOWN)
+
+
+<span class="tk-k">class</span> Planner:
+    <span class="tk-k">def</span> __init__(self, catalog):
+        self.catalog = catalog
+
+    <span class="tk-k">def</span> select(self, select):
+        <span class="tk-s">"""Give the top step and the names and types of the result."""</span>
+        node = self.read(select)
+        items = expand(select.items, node.columns)
+        order = [entry._replace(tree=self.meant(entry.tree, items))
+                 <span class="tk-k">for</span> entry <span class="tk-k">in</span> select.order]
+        calls = [part <span class="tk-k">for</span> tree <span class="tk-k">in</span> [item.tree <span class="tk-k">for</span> item <span class="tk-k">in</span> items]
+                 + [entry.tree <span class="tk-k">for</span> entry <span class="tk-k">in</span> order] + [select.having]
+                 <span class="tk-k">for</span> part <span class="tk-k">in</span> parts(tree) <span class="tk-k">if</span> is_aggregate(part)]
+        <span class="tk-k">if</span> select.groups <span class="tk-k">or</span> select.having <span class="tk-k">or</span> calls:
+            node, replace = self.group(select, node, items, calls)
+            items = [Item(replace(item.tree), item.name) <span class="tk-k">for</span> item <span class="tk-k">in</span> items]
+            order = [entry._replace(tree=replace(entry.tree))
+                     <span class="tk-k">for</span> entry <span class="tk-k">in</span> order]
+        <span class="tk-k">return</span> self.finish(select, node, items, order)
+
+    <span class="tk-k">def</span> read(self, select):
+        <span class="tk-s">"""The rows of the tables that satisfy WHERE."""</span>
+        <span class="tk-k">if</span> <span class="tk-k">not</span> select.tables:
+            node = OneRow()
+        <span class="tk-k">else</span>:
+            source, = select.tables
+            node = TableScan(self.catalog.table(source.table), source.alias)
+        <span class="tk-k">if</span> select.where:
+            <span class="tk-k">if</span> any(is_aggregate(part) <span class="tk-k">for</span> part <span class="tk-k">in</span> parts(select.where)):
+                <span class="tk-k">raise</span> DatabaseError(<span class="tk-s">"42803"</span>, <span class="tk-s">"aggregate functions are not "</span>
+                                    <span class="tk-s">"allowed in WHERE"</span>)
+            test = Compiler(node.columns).condition(select.where, <span class="tk-s">"WHERE"</span>)
+            node = Filter(node, test)
+        <span class="tk-k">return</span> node
+
+    <span class="tk-k">def</span> finish(self, select, node, items, order):
+        compiler = Compiler(node.columns)
+        outputs = [compiler.compile(item.tree) <span class="tk-k">for</span> item <span class="tk-k">in</span> items]
+        columns = [Visible(<span class="tk-k">None</span>, item.name,
+                           TEXT <span class="tk-k">if</span> output.type == UNKNOWN <span class="tk-k">else</span> output.type)
+                   <span class="tk-k">for</span> item, output <span class="tk-k">in</span> zip(items, outputs)]
+        project = Project(node, [output.run <span class="tk-k">for</span> output <span class="tk-k">in</span> outputs], columns)
+        most = (<span class="tk-k">None</span> <span class="tk-k">if</span> select.limit <span class="tk-k">is</span> <span class="tk-k">None</span> <span class="tk-k">else</span> select.limit + select.skip)
+        <span class="tk-k">if</span> select.distinct:
+            node = Distinct(project)
+            <span class="tk-k">if</span> order:
+                keys = [self.same_item(entry, items, columns)
+                        <span class="tk-k">for</span> entry <span class="tk-k">in</span> order]
+                node = Sort(node, keys, most)
+        <span class="tk-k">else</span>:
+            <span class="tk-k">if</span> order:
+                project.source = Sort(node, [
+                    (compiler.compile(entry.tree).run, entry.down)
+                    <span class="tk-k">for</span> entry <span class="tk-k">in</span> order], most)
+            node = project
+        <span class="tk-k">if</span> select.limit <span class="tk-k">is</span> <span class="tk-k">not</span> <span class="tk-k">None</span> <span class="tk-k">or</span> select.skip:
+            node = Limit(node, select.limit, select.skip)
+        <span class="tk-k">return</span> node, [(column.name, column.type) <span class="tk-k">for</span> column <span class="tk-k">in</span> columns]
+
+    <span class="tk-k">def</span> same_item(self, entry, items, columns):
+        <span class="tk-s">"""With DISTINCT, only the values that are shown can sort."""</span>
+        <span class="tk-k">for</span> i, item <span class="tk-k">in</span> enumerate(items):
+            <span class="tk-k">if</span> item.tree == entry.tree:
+                <span class="tk-k">return</span> <span class="tk-k">lambda</span> row: row[i], entry.down
+        <span class="tk-k">raise</span> DatabaseError(<span class="tk-s">"42P10"</span>, <span class="tk-s">"for SELECT DISTINCT, ORDER BY "</span>
+                            <span class="tk-s">"expressions must appear in select list"</span>)
+</code></pre></div>
+<p>Sorting happens before the values are calculated, so that <code>SELECT buyer FROM orders ORDER BY price</code> works although the result has no price. Only <code>DISTINCT</code> needs it the other way round.</p>
+<div class="trap"><p><strong>Trap.</strong> <code>return lambda row: row[i], entry.down</code> works here, because the function returns at once and <code>i</code> stays as it is. Create several such functions inside one running loop, and all of them see the last <code>i</code>.</p></div>
+<p>People also write <code>ORDER BY 2</code> for the second column, or use a name they gave in the query:</p>
+<div class="excerpt"><header><span><b>planner.py</b> <span class="do">Add to the class Planner</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="planner.py: Add to the class Planner"><span class="ctx">class Planner:
+    ...
+</span><code data-code>    <span class="tk-k">def</span> meant(self, tree, items, own_names=<span class="tk-k">True</span>):
+        <span class="tk-s">"""ORDER BY 2 and ORDER BY total point to something selected."""</span>
+        <span class="tk-k">if</span> isinstance(tree, Constant) <span class="tk-k">and</span> tree.type == INTEGER:
+            <span class="tk-k">if</span> <span class="tk-k">not</span> 1 &lt;= tree.value &lt;= len(items):
+                <span class="tk-k">raise</span> DatabaseError(<span class="tk-s">"42P10"</span>, <span class="tk-s">f"</span><span class="tk-s">position </span>{tree.value}<span class="tk-s"> is not </span><span class="tk-s">"</span>
+                                    <span class="tk-s">"in select list"</span>)
+            <span class="tk-k">return</span> items[tree.value - 1].tree
+        <span class="tk-k">if</span> own_names <span class="tk-k">and</span> isinstance(tree, Column) <span class="tk-k">and</span> tree.table <span class="tk-k">is</span> <span class="tk-k">None</span>:
+            <span class="tk-k">for</span> item <span class="tk-k">in</span> items:
+                <span class="tk-k">if</span> item.name == tree.name:
+                    <span class="tk-k">return</span> item.tree
+        <span class="tk-k">return</span> tree
+
+    <span class="tk-k">def</span> group(self, select, node, items, calls):
+        <span class="tk-s">"""Add the grouping step. Also give a function that makes a tree
+        point to the new rows."""</span>
+        compiler = Compiler(node.columns)
+        known = [column.name <span class="tk-k">for</span> column <span class="tk-k">in</span> node.columns]
+        groups = [change(self.meant(tree, items, <span class="tk-k">not</span> (
+                      isinstance(tree, Column) <span class="tk-k">and</span> tree.name <span class="tk-k">in</span> known)),
+                         compiler.slot) <span class="tk-k">for</span> tree <span class="tk-k">in</span> select.groups]
+        calls = [change(call, compiler.slot) <span class="tk-k">for</span> call <span class="tk-k">in</span> calls]
+        calls = list(dict.fromkeys(calls))         <span class="tk-c"># each one only once</span>
+        keys = [compiler.compile(tree) <span class="tk-k">for</span> tree <span class="tk-k">in</span> groups]
+        values = [compile_aggregate(compiler, call) <span class="tk-k">for</span> call <span class="tk-k">in</span> calls]
+        columns = [Visible(<span class="tk-k">None</span>, title(tree), typed.type)
+                   <span class="tk-k">for</span> tree, typed <span class="tk-k">in</span> zip(groups + calls, keys + values)]
+        new = {tree: Slot(i, column.type, column.name)
+               <span class="tk-k">for</span> i, (tree, column) <span class="tk-k">in</span> enumerate(zip(groups + calls,
+                                                      columns))}
+
+        <span class="tk-k">def</span> step(part):
+            <span class="tk-k">if</span> part <span class="tk-k">in</span> new:
+                <span class="tk-k">return</span> new[part]
+            <span class="tk-k">if</span> isinstance(part, Slot):
+                <span class="tk-k">raise</span> DatabaseError(
+                    <span class="tk-s">"42803"</span>, <span class="tk-s">f'</span><span class="tk-s">column "</span>{part.name}<span class="tk-s">" must appear in the GROUP </span><span class="tk-s">'</span>
+                    <span class="tk-s">"BY clause or be used in an aggregate function"</span>)
+
+        <span class="tk-k">def</span> replace(tree):
+            <span class="tk-k">return</span> change(change(tree, compiler.slot), step)
+
+        node = Aggregate(node, [key.run <span class="tk-k">for</span> key <span class="tk-k">in</span> keys], [
+            (call.name, value.run) <span class="tk-k">for</span> call, value <span class="tk-k">in</span> zip(calls, values)],
+            columns)
+        <span class="tk-k">if</span> select.having:
+            test = Compiler(columns).condition(
+                replace(select.having), <span class="tk-s">"HAVING"</span>)
+            node = Filter(node, test)
+        <span class="tk-k">return</span> node, replace
+</code></pre></div>
+<p><code>replace</code> is the heart of it. In <code>sum(price) / 100</code>, it finds <code>sum(price)</code> in the list of things that the grouping step has calculated and puts a slot there. If it meets a column that is neither grouped nor inside a function, the question has no clear answer. Which buyer should be shown for a group with fifty buyers?</p>
+<div class="excerpt"><header><span><b>planner.py</b> <span class="do">Add to the end</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="planner.py: Add to the end"><code data-code><span class="tk-k">def</span> is_aggregate(tree):
+    <span class="tk-k">return</span> isinstance(tree, Call) <span class="tk-k">and</span> tree.name <span class="tk-k">in</span> AGGREGATES
+
+
+<span class="tk-k">def</span> compile_aggregate(compiler, call):
+    <span class="tk-s">"""What the function reads from each row, and the type of its result."""</span>
+    <span class="tk-k">if</span> call.args == (Star(),) <span class="tk-k">and</span> call.name == <span class="tk-s">"count"</span>:
+        <span class="tk-k">return</span> Typed(<span class="tk-k">lambda</span> row: 1, BIGINT)
+    <span class="tk-k">if</span> len(call.args) != 1 <span class="tk-k">or</span> isinstance(call.args[0], Star):
+        compiler.no_such(call.name, [])
+    typed = compiler.compile(call.args[0])
+    <span class="tk-k">if</span> call.name == <span class="tk-s">"count"</span>:
+        <span class="tk-k">return</span> Typed(typed.run, BIGINT)
+    <span class="tk-k">if</span> call.name <span class="tk-k">in</span> (<span class="tk-s">"sum"</span>, <span class="tk-s">"avg"</span>):
+        <span class="tk-k">if</span> typed.type <span class="tk-k">not</span> <span class="tk-k">in</span> NUMBERS:
+            compiler.no_such(call.name, [typed])
+        <span class="tk-k">if</span> call.name == <span class="tk-s">"avg"</span> <span class="tk-k">or</span> typed.type == DOUBLE:
+            <span class="tk-k">return</span> Typed(typed.run, DOUBLE)
+        <span class="tk-k">return</span> Typed(typed.run, BIGINT)
+    <span class="tk-k">return</span> typed
+
+
+<span class="tk-k">def</span> expand(items, columns):
+    <span class="tk-s">"""Replace * by the columns it stands for."""</span>
+    found = []
+    <span class="tk-k">for</span> item <span class="tk-k">in</span> items:
+        <span class="tk-k">if</span> isinstance(item.tree, Star):
+            found += [Item(Column(c.name, c.table), c.name)
+                      <span class="tk-k">for</span> c <span class="tk-k">in</span> columns <span class="tk-k">if</span> <span class="tk-k">not</span> c.hidden]
+        <span class="tk-k">else</span>:
+            found.append(item)
+    <span class="tk-k">if</span> <span class="tk-k">not</span> found:
+        <span class="tk-k">raise</span> DatabaseError(<span class="tk-s">"42601"</span>, <span class="tk-s">"SELECT * needs a table"</span>)
+    <span class="tk-k">return</span> found
+</code></pre></div>
+<h2 id="step-6-use-it"><span class="step">Step 6</span>Use it</h2>
+<p><code>run_select</code> gets much shorter. <code>expand</code> and <code>header</code> in <code>database.py</code> are not needed any more, and you can delete them.</p>
+<div class="excerpt"><header><span><b>database.py</b> <span class="do">Replace Database.run_select</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="database.py: Replace Database.run_select"><code data-code>    <span class="tk-k">def</span> plan(self, select):
+        <span class="tk-s">"""The top step, and the names and types of the result."""</span>
+        <span class="tk-k">return</span> Planner(self.catalog).select(select)
+
+    <span class="tk-k">def</span> run_select(self, select):
+        node, header = self.plan(select)
+        rows = list(node.rows())
+        <span class="tk-k">return</span> Result(<span class="tk-s">f"</span><span class="tk-s">SELECT </span>{len(rows)}<span class="tk-s">"</span>, header, rows)
+</code></pre></div>
+<div class="excerpt"><header><span><b>database.py</b> <span class="do">Add to the imports</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="database.py: Add to the imports"><code data-code><span class="tk-k">from</span> planner <span class="tk-k">import</span> Planner
+</code></pre></div>
+<h2 id="see-it-work">See it work</h2>
+<p>If you still have the <code>orders</code> table from the last chapter, remove it first with <code>DROP TABLE orders;</code>.</p>
+<div class="excerpt is-plain"><pre tabindex="0" role="region" aria-label="Terminal"><code data-code>nightowl=&gt; CREATE TABLE orders (id integer, concert text, buyer text, seats integer, price integer);
+CREATE TABLE
+nightowl=&gt; INSERT INTO orders VALUES (1, 'Rain Trio', 'Ana', 2, 4500), (2, 'Low Tide', 'Bo', 1, 3200), (3, 'Rain Trio', 'Cy', 4, 4500), (4, 'Brass Night', 'Dee', 2, 2800), (5, 'Low Tide', 'Ana', 3, 3200);
+INSERT 0 5
+nightowl=&gt; SELECT concert, sum(seats) AS seats, sum(seats * price) / 100 AS euros
+nightowl-&gt; FROM orders GROUP BY concert ORDER BY euros DESC;
+   concert   | seats | euros
+-------------+-------+-------
+ Rain Trio   |     6 |   270
+ Low Tide    |     4 |   128
+ Brass Night |     2 |    56
+(3 rows)
+
+nightowl=&gt; SELECT concert, count(*) FROM orders GROUP BY concert HAVING count(*) &gt; 1 ORDER BY concert;
+  concert  | count
+-----------+-------
+ Low Tide  |     2
+ Rain Trio |     2
+(2 rows)
+
+nightowl=&gt; SELECT buyer, concert FROM orders ORDER BY price DESC, buyer LIMIT 2;
+ buyer |  concert
+-------+-----------
+ Ana   | Rain Trio
+ Cy    | Rain Trio
+(2 rows)
+
+nightowl=&gt; SELECT concert, buyer FROM orders GROUP BY concert;
+ERROR:  column "buyer" must appear in the GROUP BY clause or be used in an aggregate function
+</code></pre></div>
+<p>The owner has an answer, and nobody had to write Python for it.</p>
+<div class="excerpt is-plain"><pre tabindex="0" role="region" aria-label="Terminal"><code data-code>python check.py 5
+</code></pre></div>
+<h2 id="common-traps">Common traps</h2>
+<div class="trap"><p><strong>Sorting NULL.</strong> Python refuses to compare <code>None</code> with a number. The pair <code>(value is None, value)</code> solves that, since <code>False</code> comes before <code>True</code>, and two missing values are equal at the first part already.</p></div>
+<div class="trap"><p><strong>An empty table.</strong> <code>sum</code> of no rows is NULL and <code>count</code> of no rows is 0. If your sum starts at 0, it gives a wrong answer that looks right.</p></div>
+<div class="trap"><p><strong>Adding a filter after the limit.</strong> If the steps are chained in the wrong order, <code>WHERE</code> with <code>LIMIT 10</code> finds the first ten rows and then throws some of them away.</p></div>
+<h2 id="how-postgresql-does-it">How PostgreSQL does it</h2>
+<ul><li><strong>The same pull model.</strong> Every step in PostgreSQL’s executor has a function that returns the next row. Newer analytic databases pass a whole batch of values at once, which suits modern processors better.</li><li><strong>More than memory.</strong> When a sort or a grouping needs too much memory, PostgreSQL writes parts to temporary files and merges them later. The setting is called <code>work_mem</code>. Yours keeps everything in memory.</li><li><strong>Sorting text.</strong> PostgreSQL can sort text by the rules of a language. Yours sorts by character codes, so <code>Zoë</code> comes before <code>ana</code>. PostgreSQL calls that the <code>C</code> collation.</li><li><strong>Exact averages.</strong> <code>avg</code> of whole numbers is an exact <code>numeric</code> in PostgreSQL. Yours is a <code>double precision</code>.</li></ul>
+<h2 id="say-it-out-loud">Say it out loud</h2>
+<div class="qa"><div class="row"><span class="lab">IN:</span><span class="q">What does it mean that a query runs in a pull model, and why is that useful?</span></div><div class="row"><span class="lab">OUT:</span><div class="a">The plan is a tree of steps, and each step asks the one below for its next row. Rows flow one at a time and only on request. Most steps need hardly any memory, and a <code>LIMIT</code> ends the work early, because nobody asks for more. Sorting and grouping are the exceptions. They have to read all of their input first.</div></div></div>
+<h2 id="test-yourself">Test yourself</h2>
+<details><summary>Which steps can hand over their first row before they have seen all of their input?</summary>
+<p>Filter, project, limit, distinct and the table scan. Sort and aggregate cannot. The last row they read might change the first one they give.</p>
+</details>
+<details><summary>Why may &lt;code&gt;ORDER BY&lt;/code&gt; use a name from the &lt;code&gt;SELECT&lt;/code&gt; list, while &lt;code&gt;WHERE&lt;/code&gt; may not?</summary>
+<p><code>WHERE</code> runs first, when the selected values are not calculated yet. <code>ORDER BY</code> runs near the end.</p>
+</details>
+<details><summary>What does &lt;code&gt;SELECT count(price) FROM orders&lt;/code&gt; count?</summary>
+<p>The orders whose price is not NULL. <code>count(*)</code> counts all rows.</p>
+</details>
+<div class="done"><p>Does <code>python check.py 5</code> say that all passed? Then this chapter is done. Your progress stays in this browser.</p><button class="btn" type="button" data-finish="05_run" hidden>Mark as done</button></div>
+</div>
+</article>
+<nav class="pager measure" aria-label="Before and next"><a href="sql.html"><small>&larr; Before</small>Understand SQL</a><a href="btree.html"><small>Next &rarr;</small>Find one row fast</a></nav>
+<footer class="footer">
+<span>An independent guide, not connected to the PostgreSQL project. For learning, not for real data.</span>
+<span><a href="https://github.com/JeyaVardhan-L/Make-your-own-Database/blob/main/LICENSE">MIT license</a> · <a href="https://github.com/JeyaVardhan-L/Make-your-own-Database/issues">Report a mistake</a></span>
+</footer>
+</main>
+<script src="assets/site.js" defer></script>
+<script src="assets/figures.js" defer></script>
+</body>
+</html>

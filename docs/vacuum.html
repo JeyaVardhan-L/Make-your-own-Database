@@ -1,0 +1,387 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>12. Old versions pile up · Build a database</title>
+<meta name="description" content="Find the versions that nobody can see any more, take them away, and use their space again.">
+<link rel="canonical" href="https://jeyavardhan-l.github.io/Make-your-own-Database/vacuum.html">
+<meta property="og:title" content="12. Old versions pile up · Build a database">
+<meta property="og:description" content="Find the versions that nobody can see any more, take them away, and use their space again.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://jeyavardhan-l.github.io/Make-your-own-Database/vacuum.html">
+<link rel="icon" href="assets/icon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&amp;family=Source+Serif+4:ital,opsz,wght@0,8..60,400;0,8..60,500;0,8..60,600;1,8..60,400&amp;display=swap">
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to the text</a>
+<header class="topbar">
+<a class="brand" href="index.html">Build a database <span>/ field guide</span></a>
+<nav class="nav" aria-label="Main"><a href="index.html">Guide</a><a href="start.html">Start</a><a href="https://github.com/JeyaVardhan-L/Make-your-own-Database">GitHub</a></nav>
+</header>
+<main class="page" id="main">
+<div class="backbar"><a class="backlink" href="index.html#contents">&larr; Contents</a></div>
+<div class="divider">12 &middot; Old versions pile up</div>
+<article>
+<header class="chapter-head"><span class="num">CHAPTER 12</span><h1>Old versions pile up</h1><p class="lede">Find the versions that nobody can see any more, take them away, and use their space again.</p></header>
+<div class="prose">
+<details class="jump"><summary>On this page</summary><ol><li><a href="#which-versions-can-go">Which versions can go?</a></li><li><a href="#step-1-the-horizon">Step 1: the horizon</a></li><li><a href="#step-2-clean-in-the-right-order">Step 2: clean in the right order</a></li><li><a href="#step-3-use-the-space-again">Step 3: use the space again</a></li><li><a href="#step-4-the-command">Step 4: the command</a></li><li><a href="#step-5-do-it-without-being-asked">Step 5: do it without being asked</a></li><li><a href="#see-it-work">See it work</a></li><li><a href="#common-traps">Common traps</a></li><li><a href="#how-postgresql-does-it">How PostgreSQL does it</a></li><li><a href="#say-it-out-loud">Say it out loud</a></li><li><a href="#test-yourself">Test yourself</a></li></ol></details>
+<p>The shop has four concerts. Their table fits on one page, and it should stay that way, because nobody adds a concert. But the file grows with every ticket. After ten thousand tickets it is hundreds of times larger than on the first day, and the start page of the shop has become slow.</p>
+<p>The cause is chapter 9. An <code>UPDATE</code> never overwrites a row. It writes a new version and leaves the old one where it is, in case somebody still needs it. So far, nobody ever takes the old ones away.</p>
+<h2 id="which-versions-can-go">Which versions can go?</h2>
+<p>A version is garbage if <strong>nobody can see it, now or later</strong>. There are two ways to get there:</p>
+<ul><li>The transaction that made it was rolled back.</li><li>The transaction that removed it has committed, and <em>every</em> snapshot that is still in use knows this.</li></ul>
+<p>The second rule has a catch. If a report began an hour ago and is still open, it works with a snapshot that is an hour old. All versions that have been replaced since then must stay, because this report may ask for them.</p>
+<p>So one forgotten report can keep the garbage of the entire shop alive.</p>
+<figure class="fig" id="garbage"><span class="fig-label">FIG_024</span><div class="fig-body" data-fig="garbage"><noscript>This figure needs JavaScript.</noscript></div><figcaption><b>Room again</b> Sell seats, open a report, and see what the vacuum can take away.</figcaption></figure>
+<h2 id="step-1-the-horizon"><span class="step">Step 1</span>The horizon</h2>
+<p>You could compare each version with every snapshot. There is a shorter way. Find one number, the <em>horizon</em>, so that everything below it is settled for everybody: each transaction with a smaller number has ended, and every snapshot in use knows how.</p>
+<p>For one snapshot, this is the smallest number that was still running when it was taken. If nobody was running, it is the next number that was free. The horizon is the smallest of these over all snapshots.</p>
+<div class="excerpt"><header><span><b>vacuum.py</b> <span class="do">New file</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="vacuum.py: New file"><code data-code><span class="tk-s">"""Vacuum: takes away the versions that nobody can see any more."""</span>
+<span class="tk-k">from</span> pages <span class="tk-k">import</span> SIZE
+<span class="tk-k">from</span> table <span class="tk-k">import</span> VERSION
+
+BATCH = 32                         <span class="tk-c"># pages to clean before others get a turn</span>
+
+
+<span class="tk-k">def</span> horizon(manager):
+    <span class="tk-s">"""All transactions below this number are settled for everybody."""</span>
+    oldest = [min(t.snapshot.running, default=t.snapshot.next)
+              <span class="tk-k">for</span> t <span class="tk-k">in</span> manager.active]
+    <span class="tk-k">return</span> min([manager.next, *manager.running, *oldest])
+
+
+<span class="tk-k">def</span> is_garbage(manager, limit, made_by, removed_by):
+    <span class="tk-k">if</span> made_by &gt;= limit:
+        <span class="tk-k">return</span> <span class="tk-k">False</span>
+    <span class="tk-k">return</span> <span class="tk-k">not</span> manager.committed(made_by) <span class="tk-k">or</span> (
+        0 &lt; removed_by &lt; limit <span class="tk-k">and</span> manager.committed(removed_by))
+</code></pre></div>
+<h2 id="step-2-clean-in-the-right-order"><span class="step">Step 2</span>Clean in the right order</h2>
+<p>A version has an entry in every index. If you emptied the slot in the table first, there would be a moment when an index entry points to an empty slot. Worse, a new row could move into the slot. Then the index entry for order 17 would lead to order 5012.</p>
+<p>So the order is fixed: <strong>first the index entries, then the slots.</strong> This also has to hold after a crash. The log of chapter 10 takes care of it, because it repeats all changes in the order in which they were made. The worst that can happen is a version without index entries. Nobody can see it, and the next vacuum takes it away.</p>
+<figure class="fig" id="order"><span class="fig-label">FIG_025</span><div class="fig-body" data-fig="order"><noscript>This figure needs JavaScript.</noscript></div><figcaption><b>Index first</b> Clean in the right and in the wrong order, and see where the index leads.</figcaption></figure>
+<div class="excerpt"><header><span><b>vacuum.py</b> <span class="do">Add to the end</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="vacuum.py: Add to the end"><code data-code><span class="tk-k">def</span> clean(table, manager):
+    <span class="tk-s">"""Clean a table, some pages at a time. Others can work whenever
+    this yields."""</span>
+    limit, heap = horizon(manager), table.heap
+    before, waiting = table.changes, 0
+    heap.spare = []
+    <span class="tk-k">for</span> first <span class="tk-k">in</span> range(0, heap.file.count, BATCH):
+        pages = range(first, min(first + BATCH, heap.file.count))
+        slots, rows = {}, []
+        <span class="tk-k">for</span> n <span class="tk-k">in</span> pages:
+            <span class="tk-k">for</span> slot, record <span class="tk-k">in</span> enumerate(heap.file.read(n).records()):
+                <span class="tk-k">if</span> record <span class="tk-k">is</span> <span class="tk-k">None</span>:
+                    <span class="tk-k">continue</span>
+                made_by, removed_by, *_ = VERSION.unpack_from(record)
+                <span class="tk-k">if</span> is_garbage(manager, limit, made_by, removed_by):
+                    slots.setdefault(n, []).append(slot)
+                    rows.append(table.row((n, slot), record))
+                <span class="tk-k">elif</span> removed_by &gt;= limit:
+                    waiting += 1       <span class="tk-c"># garbage soon, but not yet</span>
+        <span class="tk-k">for</span> index <span class="tk-k">in</span> table.indexes:
+            index.remove(rows)
+        <span class="tk-k">for</span> n <span class="tk-k">in</span> pages:
+            <span class="tk-k">if</span> n <span class="tk-k">in</span> slots:
+                heap.clear(n, slots[n])
+            <span class="tk-k">if</span> heap.file.read(n).room() &gt; SIZE // 8:
+                heap.spare.append(n)
+        <span class="tk-k">yield</span>
+    table.changes += waiting - before
+    table.limit = limit
+</code></pre></div>
+<p>This works on 32 pages at a time. Within such a batch, nobody else gets a turn, so nobody can see an index and a table that do not fit together. Between two batches, everybody else can work.</p>
+<p>The index finds the leaves that hold these entries and writes them again without them:</p>
+<div class="excerpt"><header><span><b>index.py</b> <span class="do">Add to the class Index</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="index.py: Add to the class Index"><span class="ctx">class Index:
+    ...
+</span><code data-code>    <span class="tk-k">def</span> remove(self, rows):
+        <span class="tk-s">"""Take out the entries of these versions."""</span>
+        at = len(self.table.fields)
+        self.tree.remove({self.key(row) + PLACE.pack(*row[at])
+                          <span class="tk-k">for</span> row <span class="tk-k">in</span> rows})
+</code></pre></div>
+<div class="excerpt"><header><span><b>btree.py</b> <span class="do">Add to the class BTree</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="btree.py: Add to the class BTree"><span class="ctx">class BTree:
+    ...
+</span><code data-code>    <span class="tk-k">def</span> remove(self, entries):
+        <span class="tk-s">"""Take entries out. A page can become empty, but it stays."""</span>
+        <span class="tk-k">for</span> n <span class="tk-k">in</span> {self.leaf(entry) <span class="tk-k">for</span> entry <span class="tk-k">in</span> entries}:
+            <span class="tk-k">with</span> self.file.change(n) <span class="tk-k">as</span> page:
+                page.refill([entry <span class="tk-k">for</span> entry <span class="tk-k">in</span> page.records()
+                             <span class="tk-k">if</span> entry <span class="tk-k">not</span> <span class="tk-k">in</span> entries])
+</code></pre></div>
+<h2 id="step-3-use-the-space-again"><span class="step">Step 3</span>Use the space again</h2>
+<p>A slot that is empty is of no use as long as new rows only go to the last page. So the heap needs a list of pages that have room. New rows go there first, and only if the list is empty does the file grow.</p>
+<div class="excerpt"><header><span><b>heap.py</b> <span class="do">Replace Heap.__init__</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="heap.py: Replace Heap.__init__"><code data-code>    <span class="tk-k">def</span> __init__(self, file):
+        self.file = file
+        self.spare = []            <span class="tk-c"># pages where a vacuum has made room</span>
+</code></pre></div>
+<div class="excerpt"><header><span><b>heap.py</b> <span class="do">Replace Heap.insert</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="heap.py: Replace Heap.insert"><code data-code>    <span class="tk-k">def</span> insert(self, record):
+        <span class="tk-s">"""Store a record. Gives its place: a page and a slot."""</span>
+        <span class="tk-k">if</span> len(record) &gt; BIGGEST:
+            <span class="tk-k">raise</span> DatabaseError(<span class="tk-s">"54000"</span>, <span class="tk-s">"this row does not fit into a page"</span>)
+        <span class="tk-k">while</span> self.spare:
+            slot = self.try_page(self.spare[0], record)
+            <span class="tk-k">if</span> slot <span class="tk-k">is</span> <span class="tk-k">not</span> <span class="tk-k">None</span>:
+                <span class="tk-k">return</span> self.spare[0], slot
+            self.spare.pop(0)      <span class="tk-c"># this one is full again</span>
+        last = self.file.count - 1
+        slot = self.try_page(last, record) <span class="tk-k">if</span> last &gt;= 0 <span class="tk-k">else</span> <span class="tk-k">None</span>
+        <span class="tk-k">if</span> slot <span class="tk-k">is</span> <span class="tk-k">None</span>:
+            last = self.file.add()
+            slot = self.try_page(last, record)
+        <span class="tk-k">return</span> last, slot
+
+    <span class="tk-k">def</span> try_page(self, n, record):
+        <span class="tk-k">with</span> self.file.change(n) <span class="tk-k">as</span> page:
+            <span class="tk-k">return</span> page.insert(record)
+
+    <span class="tk-k">def</span> clear(self, n, slots):
+        <span class="tk-s">"""Empty some slots of a page, and join the free space."""</span>
+        <span class="tk-k">with</span> self.file.change(n) <span class="tk-k">as</span> page:
+            <span class="tk-k">for</span> slot <span class="tk-k">in</span> slots:
+                page.delete(slot)
+            page.compact()
+</code></pre></div>
+<p>The list is only in memory. After a restart it is empty, and the next vacuum makes a new one.</p>
+<p>The file itself does not get smaller. The vacuum makes room <em>inside</em> the file. For a shop this is right, because the space will be needed again soon.</p>
+<h2 id="step-4-the-command"><span class="step">Step 4</span>The command</h2>
+<div class="excerpt"><header><span><b>sql.py</b> <span class="do">Add to the end</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="sql.py: Add to the end"><code data-code>@dataclass
+<span class="tk-k">class</span> Vacuum:
+    table: str = <span class="tk-k">None</span>              <span class="tk-c"># or all of them</span>
+    analyze: bool = <span class="tk-k">False</span>
+</code></pre></div>
+<div class="excerpt"><header><span><b>sql.py</b> <span class="do">Add to the class Parser</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="sql.py: Add to the class Parser"><span class="ctx">class Parser:
+    ...
+</span><code data-code>    <span class="tk-k">def</span> parse_vacuum(self):
+        analyze = bool(self.accept(<span class="tk-s">"analyze"</span>))
+        <span class="tk-k">return</span> Vacuum(self.parse_analyze().table, analyze)
+</code></pre></div>
+<div class="excerpt"><header><span><b>database.py</b> <span class="do">Add to the class Database</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="database.py: Add to the class Database"><span class="ctx">class Database:
+    ...
+</span><code data-code>    <span class="tk-k">def</span> run_vacuum(self, statement):
+        tables = ([self.catalog.table(statement.table)] <span class="tk-k">if</span> statement.table
+                  <span class="tk-k">else</span> list(self.catalog.tables.values()))
+        <span class="tk-k">for</span> table <span class="tk-k">in</span> tables:
+            <span class="tk-k">for</span> _ <span class="tk-k">in</span> clean(table, self.transactions):
+                self.transactions.pause()
+                <span class="tk-k">if</span> self.catalog.tables.get(table.name) <span class="tk-k">is</span> <span class="tk-k">not</span> table:
+                    <span class="tk-k">break</span>          <span class="tk-c"># somebody has dropped it</span>
+        <span class="tk-k">if</span> statement.analyze:
+            self.run_analyze(statement)
+        <span class="tk-k">return</span> Result(<span class="tk-s">"VACUUM"</span>)
+</code></pre></div>
+<p>A <code>VACUUM</code> inside a transaction makes no sense, because the transaction itself would hold the horizon back. So it joins the commands of chapter 9 that must stand alone. But it does not have to wait until nobody is writing:</p>
+<div class="excerpt"><header><span><b>database.py</b> <span class="do">Replace ALONE</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="database.py: Replace ALONE"><code data-code>ALONE = {<span class="tk-s">"createtable"</span>: <span class="tk-s">"CREATE TABLE"</span>, <span class="tk-s">"createindex"</span>: <span class="tk-s">"CREATE INDEX"</span>,
+         <span class="tk-s">"droptable"</span>: <span class="tk-s">"DROP TABLE"</span>, <span class="tk-s">"dropindex"</span>: <span class="tk-s">"DROP INDEX"</span>,
+         <span class="tk-s">"vacuum"</span>: <span class="tk-s">"VACUUM"</span>}
+</code></pre></div>
+<div class="excerpt"><header><span><b>database.py</b> <span class="do">Replace Database.stand_alone</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="database.py: Replace Database.stand_alone"><code data-code>    <span class="tk-k">def</span> stand_alone(self, name):
+        <span class="tk-s">"""These commands do not mix with transactions."""</span>
+        <span class="tk-k">if</span> self.transaction <span class="tk-k">and</span> self.transaction.block:
+            <span class="tk-k">raise</span> DatabaseError(<span class="tk-s">"25001"</span>, <span class="tk-s">f"</span>{name}<span class="tk-s"> cannot run inside a </span><span class="tk-s">"</span>
+                                <span class="tk-s">"transaction block"</span>)
+        self.finish()
+        <span class="tk-k">if</span> name != <span class="tk-s">"VACUUM"</span>:
+            self.transactions.wait_for_all()
+</code></pre></div>
+<p>Between two batches, the vacuum takes a short break:</p>
+<div class="excerpt"><header><span><b>transactions.py</b> <span class="do">Add to the class Transactions</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="transactions.py: Add to the class Transactions"><span class="ctx">class Transactions:
+    ...
+</span><code data-code>    <span class="tk-k">def</span> pause(self):
+        <span class="tk-s">"""Let others work for a moment."""</span>
+        self.ended.wait(0.001)
+</code></pre></div>
+<p><code>wait</code> gives the lock away and takes it again after a thousandth of a second. We already use it in chapter 11 to wait for other transactions.</p>
+<h2 id="step-5-do-it-without-being-asked"><span class="step">Step 5</span>Do it without being asked</h2>
+<p>Nobody will remember to type <code>VACUUM</code>. The database has to notice by itself when a table needs it. So each table counts how many versions were added or removed:</p>
+<div class="excerpt"><header><span><b>table.py</b> <span class="do">Replace Table.__init__</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="table.py: Replace Table.__init__"><code data-code>    <span class="tk-k">def</span> __init__(self, number, name, fields, file):
+        self.number, self.name, self.fields = number, name, fields
+        self.types = [field.type <span class="tk-k">for</span> field <span class="tk-k">in</span> fields]
+        self.layout = Layout(self.types)
+        self.heap = Heap(file)
+        self.indexes = []
+        self.stats = {}            <span class="tk-c"># column name -&gt; summary</span>
+        self.stats_numbers = []    <span class="tk-c"># their entries in the catalog</span>
+        self.changes = 0           <span class="tk-c"># since the last vacuum</span>
+        self.limit = 0             <span class="tk-c"># the horizon of the last vacuum</span>
+</code></pre></div>
+<div class="excerpt"><header><span><b>transactions.py</b> <span class="do">Replace Transactions.end</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="transactions.py: Replace Transactions.end"><code data-code>    <span class="tk-k">def</span> end(self, transaction):
+        <span class="tk-s">"""Without a commit before it, this is a rollback."""</span>
+        <span class="tk-k">for</span> table, _ <span class="tk-k">in</span> transaction.writes:
+            table.changes += 1
+        transaction.writes = []
+        self.running.pop(transaction.number, <span class="tk-k">None</span>)
+        self.active.discard(transaction)
+        <span class="tk-k">for</span> key <span class="tk-k">in</span> transaction.locks:
+            self.locks.pop(key, <span class="tk-k">None</span>)
+        transaction.locks.clear()
+        self.forget()
+        self.ended.notify_all()
+</code></pre></div>
+<p>A table is worth cleaning if a fifth of it has changed. There is one exception: if the horizon has not moved since the last time, the same old report is still open, and another try would find nothing new.</p>
+<div class="excerpt"><header><span><b>vacuum.py</b> <span class="do">Add to the end</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="vacuum.py: Add to the end"><code data-code><span class="tk-k">def</span> worth_it(table, manager):
+    rows, _ = table.size()
+    <span class="tk-k">return</span> table.changes &gt; 50 + rows / 5 <span class="tk-k">and</span> (
+        horizon(manager) &gt; table.limit)
+</code></pre></div>
+<p>The cleaner is a client like any other. It has its own session and sends SQL:</p>
+<div class="excerpt"><header><span><b>database.py</b> <span class="do">Add to the class Database</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="database.py: Add to the class Database"><span class="ctx">class Database:
+    ...
+</span><code data-code>    <span class="tk-k">def</span> keep_clean(self, nap):
+        <span class="tk-s">"""Look after the tables, again and again."""</span>
+        session = self.session()
+        <span class="tk-k">while</span> <span class="tk-k">True</span>:
+            time.sleep(nap)
+            <span class="tk-k">with</span> self.lock:
+                names = [table.name <span class="tk-k">for</span> table <span class="tk-k">in</span> self.catalog.tables.values()
+                         <span class="tk-k">if</span> worth_it(table, self.transactions)]
+            <span class="tk-k">for</span> name <span class="tk-k">in</span> names:
+                name = name.replace(<span class="tk-s">'"'</span>, <span class="tk-s">'""'</span>)
+                <span class="tk-k">try</span>:
+                    list(session.run(<span class="tk-s">f'</span><span class="tk-s">VACUUM ANALYZE "</span>{name}<span class="tk-s">"</span><span class="tk-s">'</span>))
+                <span class="tk-k">except</span> DatabaseError:
+                    <span class="tk-k">pass</span>           <span class="tk-c"># it was dropped in the meantime</span>
+</code></pre></div>
+<div class="excerpt"><header><span><b>database.py</b> <span class="do">Add to the imports</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="database.py: Add to the imports"><code data-code><span class="tk-k">import</span> time
+<span class="tk-k">from</span> vacuum <span class="tk-k">import</span> clean, worth_it
+</code></pre></div>
+<p>It also runs <code>ANALYZE</code>, because a table that has changed a lot needs new statistics, too. The program starts it in a thread:</p>
+<div class="excerpt"><header><span><b>main.py</b> <span class="do">Replace the whole file</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="main.py: Replace the whole file"><code data-code><span class="tk-s">"""Starts the database: python main.py --port 5433 --dir data"""</span>
+<span class="tk-k">import</span> argparse
+<span class="tk-k">import</span> signal
+<span class="tk-k">import</span> threading
+
+<span class="tk-k">from</span> database <span class="tk-k">import</span> Database
+<span class="tk-k">from</span> server <span class="tk-k">import</span> serve
+
+
+<span class="tk-k">def</span> add_options(parser):
+    parser.add_argument(<span class="tk-s">"--port"</span>, type=int, default=5433)
+    parser.add_argument(<span class="tk-s">"--dir"</span>, default=<span class="tk-s">"data"</span>,
+                        help=<span class="tk-s">"the folder that holds the data"</span>)
+    parser.add_argument(<span class="tk-s">"--pages"</span>, type=int, default=1024,
+                        help=<span class="tk-s">"pages of 8 KB to keep in memory"</span>)
+    parser.add_argument(<span class="tk-s">"--nap"</span>, type=float, default=10,
+                        help=<span class="tk-s">"seconds between two rounds of cleaning"</span>)
+
+
+<span class="tk-k">def</span> stop(*_):
+    <span class="tk-k">raise</span> KeyboardInterrupt
+
+
+<span class="tk-k">if</span> __name__ == <span class="tk-s">"__main__"</span>:
+    parser = argparse.ArgumentParser()
+    add_options(parser)
+    options = parser.parse_args()
+    <span class="tk-k">for</span> name <span class="tk-k">in</span> (<span class="tk-s">"SIGTERM"</span>, <span class="tk-s">"SIGBREAK"</span>):       <span class="tk-c"># other ways to say stop</span>
+        <span class="tk-k">if</span> hasattr(signal, name):
+            signal.signal(getattr(signal, name), stop)
+    database = Database(options.dir, options.pages)
+    threading.Thread(target=database.keep_clean, args=[options.nap],
+                     daemon=<span class="tk-k">True</span>).start()
+    <span class="tk-k">try</span>:
+        serve(database, options.port)
+    <span class="tk-k">except</span> KeyboardInterrupt:
+        <span class="tk-k">pass</span>
+    <span class="tk-k">finally</span>:
+        database.close()
+</code></pre></div>
+<h2 id="see-it-work">See it work</h2>
+<p>Start the server with <code>python workspace/main.py --nap 3600</code>, so that the cleaner does not get in your way. The hidden column <code>ctid</code> from chapter 9 shows on which page a row is. Look at the last order while you change all orders twice:</p>
+<div class="excerpt is-plain"><pre tabindex="0" role="region" aria-label="Terminal"><code data-code>shop=&gt; CREATE TABLE orders (id integer PRIMARY KEY, paid boolean);
+CREATE TABLE
+shop=&gt; INSERT INTO orders SELECT n, false FROM generate_series(1, 10000) AS n;
+INSERT 0 10000
+shop=&gt; SELECT ctid FROM orders WHERE id = 10000;
+   ctid
+----------
+ (47,176)
+(1 row)
+
+shop=&gt; UPDATE orders SET paid = true;
+UPDATE 10000
+shop=&gt; SELECT ctid FROM orders WHERE id = 10000;
+   ctid
+----------
+ (95,144)
+(1 row)
+
+shop=&gt; VACUUM;
+VACUUM
+shop=&gt; UPDATE orders SET paid = false;
+UPDATE 10000
+shop=&gt; SELECT ctid FROM orders WHERE id = 10000;
+   ctid
+----------
+ (47,176)
+(1 row)
+</code></pre></div>
+<p>The first <code>UPDATE</code> doubled the file. Then the vacuum emptied the first half, and the second <code>UPDATE</code> moved in there. From now on, the file stays at this size.</p>
+<p>Now somebody opens a report and goes to lunch:</p>
+<div class="excerpt is-plain"><pre tabindex="0" role="region" aria-label="Terminal"><code data-code>report=&gt; BEGIN ISOLATION LEVEL REPEATABLE READ;
+BEGIN
+report=*&gt; SELECT count(*) FROM orders WHERE paid;
+ count
+-------
+     0
+(1 row)
+
+shop=&gt; UPDATE orders SET paid = true;
+UPDATE 10000
+shop=&gt; VACUUM;
+VACUUM
+shop=&gt; UPDATE orders SET paid = false;
+UPDATE 10000
+shop=&gt; SELECT ctid FROM orders WHERE id = 10000;
+   ctid
+----------
+ (95,144)
+(1 row)
+
+report=*&gt; SELECT count(*) FROM orders WHERE paid;
+ count
+-------
+     0
+(1 row)
+
+report=*&gt; COMMIT;
+COMMIT
+</code></pre></div>
+<p>This time the vacuum could not take away the versions that the report sees. The next <code>UPDATE</code> found no room, and the file grew.</p>
+<div class="excerpt is-plain"><pre tabindex="0" role="region" aria-label="Terminal"><code data-code>python check.py 12
+</code></pre></div>
+<h2 id="common-traps">Common traps</h2>
+<div class="trap"><p><strong>“I have deleted a million rows, and the disk is still full.”</strong> The space is free for new rows of the same table, but the file keeps its size. In PostgreSQL, <code>VACUUM FULL</code> writes a new, smaller file. Nobody can use the table while it runs.</p></div>
+<div class="trap"><p><strong>Turning the cleaner off because it costs time.</strong> The work does not go away. It only waits, and meanwhile every query reads through more garbage.</p></div>
+<div class="trap"><p><strong>Looking for the cause in the wrong place.</strong> If a table grows although the vacuum runs, look for the oldest open transaction. It may never have touched this table.</p></div>
+<h2 id="how-postgresql-does-it">How PostgreSQL does it</h2>
+<ul><li><strong>The same order.</strong> PostgreSQL also collects garbage from the table, removes the index entries, and empties the slots last. It reads through each index once for a large batch, while yours searches for each entry.</li><li><strong>Skipping pages.</strong> A small file next to each table, the <em>visibility map</em>, notes which pages have no garbage at all. The vacuum skips them. Yours reads the whole table every time.</li><li><strong>A map of free space.</strong> PostgreSQL knows roughly how much room every page has, keeps this on disk, and looks for a page that fits. Yours has a simple list, and forgets it at a restart.</li><li><strong>Smaller files.</strong> If the last pages of a file are empty, PostgreSQL cuts them off. It also uses empty index pages again. Yours does neither. If you always delete the oldest orders and add new ones, your index keeps the empty pages of the old ones.</li><li><strong>Old transaction numbers.</strong> With 32-bit numbers, a vacuum must also mark very old rows as “visible for everybody”, before the numbers start again from the beginning. If this does not happen for too long, PostgreSQL stops accepting new transactions. Your 64-bit numbers do not run out.</li><li><strong>Statistics from a sample.</strong> <code>ANALYZE</code> in PostgreSQL reads a random sample of rows. Yours reads all of them, and all other clients wait during this time. For the small tables of this guide it is fast enough.</li><li><strong>Short snapshots.</strong> At READ COMMITTED, PostgreSQL lets go of the snapshot after each statement. Yours keeps it until the next one.</li></ul>
+<h2 id="say-it-out-loud">Say it out loud</h2>
+<div class="qa"><div class="row"><span class="lab">IN:</span><span class="q">A table has a thousand rows, and its file has 40 GB. How can this happen, and what do you do?</span></div><div class="row"><span class="lab">OUT:</span><div class="a">The rows were updated or deleted many times, and the old versions could not be removed. Usually a transaction has been open for a long time, so the horizon does not move, or the cleaning was off or too slow. First I look for the oldest open transaction and end it. Then a vacuum can make the space usable again. To get the space back on the disk, the table must be written anew, which locks it. So I plan this for a quiet time.</div></div></div>
+<h2 id="test-yourself">Test yourself</h2>
+<details><summary>A transaction was rolled back a second ago. A report that began before it is still open. May the vacuum remove the versions that the transaction made?</summary>
+<p>By the first rule yes, because nobody will ever see them. But our horizon is more careful. The report’s snapshot is older than the transaction, so its number is not below the horizon, and the versions stay until the report ends.</p>
+</details>
+<details><summary>What would go wrong if the vacuum emptied the slot first and the server crashed before it removed the index entry?</summary>
+<p>The entry would still point to the slot. A new row could move in, and a search for the old value would lead to a row that has nothing to do with it.</p>
+</details>
+<details><summary>Why does the cleaner not simply run after every UPDATE?</summary>
+<p>It reads the whole table. For a single changed row this would be far too much work. If a fifth of the table has changed, the price is shared by many changes.</p>
+</details>
+<div class="done"><p>Does <code>python check.py 12</code> say that all passed? Then this chapter is done. Your progress stays in this browser.</p><button class="btn" type="button" data-finish="12_vacuum" hidden>Mark as done</button></div>
+</div>
+</article>
+<nav class="pager measure" aria-label="Before and next"><a href="locks.html"><small>&larr; Before</small>The same seat</a><a href="meaning.html"><small>Next &rarr;</small>Search by meaning</a></nav>
+<footer class="footer">
+<span>An independent guide, not connected to the PostgreSQL project. For learning, not for real data.</span>
+<span><a href="https://github.com/JeyaVardhan-L/Make-your-own-Database/blob/main/LICENSE">MIT license</a> · <a href="https://github.com/JeyaVardhan-L/Make-your-own-Database/issues">Report a mistake</a></span>
+</footer>
+</main>
+<script src="assets/site.js" defer></script>
+<script src="assets/figures.js" defer></script>
+</body>
+</html>

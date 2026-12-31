@@ -1,0 +1,790 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>6. Find one row fast · Build a database</title>
+<meta name="description" content="Build a B+tree, the kind of index behind almost every database, and stop reading the whole table.">
+<link rel="canonical" href="https://jeyavardhan-l.github.io/Make-your-own-Database/btree.html">
+<meta property="og:title" content="6. Find one row fast · Build a database">
+<meta property="og:description" content="Build a B+tree, the kind of index behind almost every database, and stop reading the whole table.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://jeyavardhan-l.github.io/Make-your-own-Database/btree.html">
+<link rel="icon" href="assets/icon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&amp;family=Source+Serif+4:ital,opsz,wght@0,8..60,400;0,8..60,500;0,8..60,600;1,8..60,400&amp;display=swap">
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to the text</a>
+<header class="topbar">
+<a class="brand" href="index.html">Build a database <span>/ field guide</span></a>
+<nav class="nav" aria-label="Main"><a href="index.html">Guide</a><a href="start.html">Start</a><a href="https://github.com/JeyaVardhan-L/Make-your-own-Database">GitHub</a></nav>
+</header>
+<main class="page" id="main">
+<div class="backbar"><a class="backlink" href="index.html#contents">&larr; Contents</a></div>
+<div class="divider">06 &middot; Find one row fast</div>
+<article>
+<header class="chapter-head"><span class="num">CHAPTER 06</span><h1>Find one row fast</h1><p class="lede">Build a B+tree, the kind of index behind almost every database, and stop reading the whole table.</p></header>
+<div class="prose">
+<details class="jump"><summary>On this page</summary><ol><li><a href="#why-not-just-a-sorted-list">Why not just a sorted list?</a></li><li><a href="#step-1-bytes-that-sort-correctly">Step 1: bytes that sort correctly</a></li><li><a href="#step-2-sorted-pages">Step 2: sorted pages</a></li><li><a href="#step-3-search">Step 3: search</a></li><li><a href="#step-4-insert-and-split">Step 4: insert and split</a></li><li><a href="#step-5-an-index-for-a-table">Step 5: an index for a table</a></li><li><a href="#step-6-say-it-in-sql">Step 6: say it in SQL</a></li><li><a href="#step-7-use-the-index">Step 7: use the index</a></li><li><a href="#step-8-a-big-table-and-a-look-at-the-plan">Step 8: a big table, and a look at the plan</a></li><li><a href="#see-it-work">See it work</a></li><li><a href="#common-traps">Common traps</a></li><li><a href="#how-postgresql-does-it">How PostgreSQL does it</a></li><li><a href="#say-it-out-loud">Say it out loud</a></li><li><a href="#test-yourself">Test yourself</a></li></ol></details>
+<p>A visitor stands at the door with order number 4711. The person at the desk types it in and waits. The database reads the first order, then the second, then the third. It has no idea where 4711 is, so it looks at all of them.</p>
+<p>In a book you would use the index at the back. It is sorted, so you find a word quickly, and it tells you the page. A database index is the same idea: a second, sorted structure that leads from a value to the places of the rows.</p>
+<h2 id="why-not-just-a-sorted-list">Why not just a sorted list?</h2>
+<p>A sorted list in a file has the problem from chapter 2. A new entry in the middle would push everything after it along.</p>
+<p>So cut the sorted list into pages again. Each page holds a sorted piece, and there is some free space in it. These pages are called <em>leaves</em>. To find the right leaf, keep a small list of the first entry of every leaf. If that list gets too long for one page, cut it into pages as well, and put another list on top.</p>
+<figure class="fig" id="grow"><span class="fig-label">FIG_013</span><div class="fig-body" data-fig="grow"><noscript>This figure needs JavaScript.</noscript></div><figcaption><b>A tree that grows at the root</b> Add numbers and watch pages split. Then search for one and count the pages you need.</figcaption></figure>
+<p>This is a <em>B+tree</em>. All entries are in the leaves at the bottom, and all leaves are equally far from the top. The levels above only show the way. When a page is full, it splits in two, and the level above gets one more entry. When the top page splits, the tree grows by one level.</p>
+<p>In your database, a page of 8 KB holds a few hundred entries for a number. Two levels are enough for tens of thousands of rows, and three for millions. So finding any row takes a handful of pages.</p>
+<h2 id="step-1-bytes-that-sort-correctly"><span class="step">Step 1</span>Bytes that sort correctly</h2>
+<p>An index can be on a number, a text, or on several columns together. It would be tiresome to handle each case in the tree. Here is a trick that makes the tree simple: turn every value into bytes in such a way that the bytes sort like the values. Then the tree only has to compare bytes.</p>
+<div class="excerpt"><header><span><b>values.py</b> <span class="do">Add to the end</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="values.py: Add to the end"><code data-code><span class="tk-k">def</span> sort_key(type_, value):
+    <span class="tk-s">"""Bytes that sort in the same order as the values."""</span>
+    <span class="tk-k">if</span> value <span class="tk-k">is</span> <span class="tk-k">None</span>:
+        <span class="tk-k">return</span> <span class="tk-s">b"\1"</span>               <span class="tk-c"># after everything else</span>
+    <span class="tk-k">if</span> type_ == DATE:
+        value = value.toordinal()
+    <span class="tk-k">if</span> type_ == DOUBLE:
+        bits, = struct.unpack(<span class="tk-s">"!Q"</span>, struct.pack(<span class="tk-s">"!d"</span>, value + 0.0))
+        bits ^= (1 &lt;&lt; 64) - 1 <span class="tk-k">if</span> value &lt; 0 <span class="tk-k">else</span> 1 &lt;&lt; 63
+        <span class="tk-k">return</span> <span class="tk-s">b"\0"</span> + struct.pack(<span class="tk-s">"!Q"</span>, bits)
+    <span class="tk-k">if</span> type_ == TEXT:
+        <span class="tk-k">return</span> <span class="tk-s">b"\0"</span> + value.encode().replace(<span class="tk-s">b"\0"</span>, <span class="tk-s">b"\0\xff"</span>) + <span class="tk-s">b"\0\0"</span>
+    <span class="tk-k">return</span> <span class="tk-s">b"\0"</span> + struct.pack(<span class="tk-s">"!Q"</span>, value + (1 &lt;&lt; 63))
+</code></pre></div>
+<p>For whole numbers, adding 2 to the power of 63 makes the smallest negative number zero, so everything is in order. Fractions need their bits flipped, because negative ones are stored with the largest first.</p>
+<p>Every text ends with two zero bytes. Without an end mark, <code>('ab', 'c')</code> and <code>('a', 'bc')</code> would become the same bytes in an index on two columns.</p>
+<div class="excerpt"><header><span><b>try.py</b> <span class="do">Try it</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="try.py: Try it"><code data-code><span class="tk-k">import</span> random
+<span class="tk-k">from</span> values <span class="tk-k">import</span> DOUBLE, INTEGER, TEXT, sort_key
+
+rng = random.Random(6)
+<span class="tk-k">for</span> type_, values <span class="tk-k">in</span> [
+        (INTEGER, [rng.randrange(-10**9, 10**9) <span class="tk-k">for</span> _ <span class="tk-k">in</span> range(500)]),
+        (DOUBLE, [rng.uniform(-5, 5) * 10 ** rng.randrange(20)
+                  <span class="tk-k">for</span> _ <span class="tk-k">in</span> range(500)]),
+        (TEXT, [<span class="tk-s">""</span>.join(rng.choices(<span class="tk-s">"ab\0é"</span>, k=rng.randrange(6)))
+                <span class="tk-k">for</span> _ <span class="tk-k">in</span> range(500)])]:
+    <span class="tk-k">assert</span> (sorted(values)
+            == sorted(values, key=<span class="tk-k">lambda</span> value: sort_key(type_, value)))
+</code></pre></div>
+<h2 id="step-2-sorted-pages"><span class="step">Step 2</span>Sorted pages</h2>
+<p>The slots from chapter 2 make a sorted page easy. The records can lie anywhere in the page. Only the slots have to be in order, and they are small.</p>
+<div class="excerpt"><header><span><b>pages.py</b> <span class="do">Add to the class Page</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="pages.py: Add to the class Page"><span class="ctx">class Page:
+    ...
+</span><code data-code>    <span class="tk-k">def</span> insert_at(self, i, record):
+        <span class="tk-s">"""Put a record between two others. Later slots move up by one."""</span>
+        start = START + i * SLOT.size
+        self.data[start + SLOT.size:self.low + SLOT.size] = \
+            self.data[start:self.low]
+        self.low += SLOT.size
+        self.high -= len(record)
+        self.data[self.high:self.high + len(record)] = record
+        self.set_slot(i, self.high, len(record))
+
+    <span class="tk-k">def</span> refill(self, records):
+        <span class="tk-s">"""Throw everything out and store these records in order."""</span>
+        self.low, self.high, self.holes = START, SIZE, 0
+        <span class="tk-k">for</span> i, record <span class="tk-k">in</span> enumerate(records):
+            self.insert_at(i, record)
+</code></pre></div>
+<p>Slot numbers change here. That is fine in an index, because nobody outside remembers them.</p>
+<h2 id="step-3-search"><span class="step">Step 3</span>Search</h2>
+<div class="excerpt"><header><span><b>btree.py</b> <span class="do">New file</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="btree.py: New file"><code data-code><span class="tk-s">"""A B+tree: a sorted set of byte strings, spread over pages."""</span>
+<span class="tk-k">import</span> struct
+<span class="tk-k">from</span> bisect <span class="tk-k">import</span> bisect_left, bisect_right
+
+<span class="tk-k">from</span> errors <span class="tk-k">import</span> DatabaseError
+<span class="tk-k">from</span> pages <span class="tk-k">import</span> SIZE, SLOT
+
+LEAF, INNER = 1, 2                 <span class="tk-c"># the two kinds of pages</span>
+CHILD = struct.Struct(<span class="tk-s">"!I"</span>)        <span class="tk-c"># in an inner page: a page number first</span>
+BIGGEST_ENTRY = SIZE // 4
+
+
+<span class="tk-k">class</span> BTree:
+    <span class="tk-s">"""Page 0 is always the root. Leaves are linked from left to right."""</span>
+
+    <span class="tk-k">def</span> __init__(self, file):
+        self.file = file
+        <span class="tk-k">if</span> <span class="tk-k">not</span> file.count:
+            <span class="tk-k">with</span> file.change(file.add()) <span class="tk-k">as</span> page:
+                page.kind = LEAF
+
+    <span class="tk-k">def</span> child(self, page, entry):
+        <span class="tk-s">"""Which entry of an inner page leads to this one?"""</span>
+        <span class="tk-k">return</span> bisect_right(range(len(page)), entry,
+                            key=<span class="tk-k">lambda</span> i: page.read(i)[CHILD.size:]) - 1
+
+    <span class="tk-k">def</span> leaf(self, entry):
+        <span class="tk-s">"""The number of the leaf where this entry belongs."""</span>
+        n = 0
+        <span class="tk-k">while</span> (page := self.file.read(n)).kind == INNER:
+            n, = CHILD.unpack_from(page.read(self.child(page, entry)))
+        <span class="tk-k">return</span> n
+
+    <span class="tk-k">def</span> scan(self, low=<span class="tk-s">b""</span>, high=<span class="tk-k">None</span>):
+        <span class="tk-s">"""All entries from `low` up to, but not including, `high`."""</span>
+        n = self.leaf(low)
+        <span class="tk-k">while</span> <span class="tk-k">True</span>:
+            page = self.file.read(n)
+            entries, n = page.records(), page.next
+            <span class="tk-k">for</span> entry <span class="tk-k">in</span> entries[bisect_left(entries, low):]:
+                <span class="tk-k">if</span> high <span class="tk-k">is</span> <span class="tk-k">not</span> <span class="tk-k">None</span> <span class="tk-k">and</span> entry &gt;= high:
+                    <span class="tk-k">return</span>
+                <span class="tk-k">yield</span> entry
+            <span class="tk-k">if</span> <span class="tk-k">not</span> n:
+                <span class="tk-k">return</span>
+</code></pre></div>
+<p>An inner page contains pairs: a page number, and the smallest entry that can be found there. The very first entry of a level is empty, so that nothing is smaller than it.</p>
+<p><code>bisect</code> looks for a position by halving: compare with the entry in the middle, then continue in one half. In a page with 300 entries that takes about nine comparisons.</p>
+<p>When a scan reaches the end of a leaf, it follows <code>next</code> to its right neighbour. That is what the field in the page header was waiting for. A range such as “all orders from May” becomes one search and then a walk along the leaves.</p>
+<h2 id="step-4-insert-and-split"><span class="step">Step 4</span>Insert and split</h2>
+<p>On the way down to the right leaf, split every page that might get too full. Then there is always room for one more entry in the level above, and you never have to go back up.</p>
+<div class="excerpt"><header><span><b>btree.py</b> <span class="do">Add to the class BTree</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="btree.py: Add to the class BTree"><span class="ctx">class BTree:
+    ...
+</span><code data-code>    <span class="tk-k">def</span> insert(self, entry):
+        <span class="tk-k">if</span> len(entry) &gt; BIGGEST_ENTRY:
+            <span class="tk-k">raise</span> DatabaseError(<span class="tk-s">"54000"</span>, <span class="tk-s">"this value is too long for an index"</span>)
+        <span class="tk-k">if</span> self.full(0, entry):
+            self.grow()
+        n = 0
+        <span class="tk-k">while</span> (page := self.file.read(n)).kind == INNER:
+            i = self.child(page, entry)
+            below, = CHILD.unpack_from(page.read(i))
+            <span class="tk-k">if</span> self.full(below, entry):
+                self.split(n, i, below)    <span class="tk-c"># and look at this page again</span>
+            <span class="tk-k">else</span>:
+                n = below
+        <span class="tk-k">with</span> self.file.change(n) <span class="tk-k">as</span> page:
+            page.insert_at(bisect_left(range(len(page)), entry,
+                                       key=page.read), entry)
+
+    <span class="tk-k">def</span> full(self, n, entry):
+        page = self.file.read(n)
+        need = len(entry) <span class="tk-k">if</span> page.kind == LEAF <span class="tk-k">else</span> BIGGEST_ENTRY + CHILD.size
+        <span class="tk-k">return</span> page.room() &lt; need
+
+    <span class="tk-k">def</span> split(self, parent, i, n):
+        <span class="tk-s">"""Move the upper half of page n to a new page on its right."""</span>
+        new = self.file.add()
+        <span class="tk-k">with</span> (self.file.change(parent) <span class="tk-k">as</span> above, self.file.change(n) <span class="tk-k">as</span> left,
+              self.file.change(new) <span class="tk-k">as</span> right):
+            records = left.records()
+            middle = len(records) // 2
+            <span class="tk-k">if</span> left.next == 0 <span class="tk-k">and</span> left.kind == LEAF:
+                middle = len(records) * 9 // 10    <span class="tk-c"># see below</span>
+            left.refill(records[:middle])
+            right.refill(records[middle:])
+            right.kind = left.kind
+            <span class="tk-k">if</span> left.kind == LEAF:
+                left.next, right.next = new, left.next
+                first = records[middle]
+            <span class="tk-k">else</span>:
+                first = records[middle][CHILD.size:]
+            above.insert_at(i + 1, CHILD.pack(new) + first)
+
+    <span class="tk-k">def</span> grow(self):
+        <span class="tk-s">"""Move the root's content one level down. The root stays page 0."""</span>
+        new = self.file.add()
+        <span class="tk-k">with</span> self.file.change(0) <span class="tk-k">as</span> root, self.file.change(new) <span class="tk-k">as</span> page:
+            page.refill(root.records())
+            page.kind = root.kind
+            root.refill([CHILD.pack(new)])
+            root.kind = INNER
+</code></pre></div>
+<p>Order numbers only go up, so new entries always arrive at the far right. If that page split in half every time, all pages would stay half empty for ever. So the last leaf keeps nine tenths and gives away only one.</p>
+<div class="trap"><p><strong>Trap.</strong> Splitting has to change three pages: the full one, the new one and the one above. If only two of them are saved, part of the index is lost. At the moment a crash in between could do that. Chapter 10 makes such changes all or nothing.</p></div>
+<div class="excerpt"><header><span><b>try.py</b> <span class="do">Try it</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="try.py: Try it"><code data-code><span class="tk-k">import</span> random
+<span class="tk-k">import</span> tempfile
+<span class="tk-k">from</span> btree <span class="tk-k">import</span> BTree
+<span class="tk-k">from</span> pool <span class="tk-k">import</span> Pool
+
+<span class="tk-k">with</span> tempfile.TemporaryDirectory() <span class="tk-k">as</span> folder:
+    pool = Pool(folder, size=20)
+    tree = BTree(pool.open(<span class="tk-s">"index.db"</span>))
+    entries = [<span class="tk-s">b"%08d"</span> % n <span class="tk-k">for</span> n <span class="tk-k">in</span> range(30_000)]
+    <span class="tk-k">for</span> entry <span class="tk-k">in</span> random.Random(6).sample(entries, len(entries)):
+        tree.insert(entry)
+    <span class="tk-k">assert</span> list(tree.scan()) == entries
+    <span class="tk-k">assert</span> list(tree.scan(<span class="tk-s">b"00000100"</span>, <span class="tk-s">b"00000103"</span>)) == entries[100:103]
+    pool.close()
+</code></pre></div>
+<h2 id="step-5-an-index-for-a-table"><span class="step">Step 5</span>An index for a table</h2>
+<p>An index entry is the sorted key of the row followed by its place. The place at the end also makes every entry unique, even if a hundred orders have the same price.</p>
+<div class="excerpt"><header><span><b>index.py</b> <span class="do">New file</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="index.py: New file"><code data-code><span class="tk-s">"""An index: leads from values to the places of rows."""</span>
+<span class="tk-k">import</span> struct
+
+<span class="tk-k">from</span> btree <span class="tk-k">import</span> BTree
+<span class="tk-k">from</span> errors <span class="tk-k">import</span> DatabaseError
+<span class="tk-k">from</span> values <span class="tk-k">import</span> sort_key
+
+PLACE = struct.Struct(<span class="tk-s">"!IH"</span>)       <span class="tk-c"># a page and a slot</span>
+AFTER = <span class="tk-s">b"\xff"</span> * 7                <span class="tk-c"># sorts after every place</span>
+
+
+<span class="tk-k">class</span> Index:
+    <span class="tk-k">def</span> __init__(self, number, name, table, names, unique, file):
+        self.number, self.name, self.table = number, name, table
+        self.names, self.unique = names, unique
+        all_names = [field.name <span class="tk-k">for</span> field <span class="tk-k">in</span> table.fields]
+        self.positions = [all_names.index(name) <span class="tk-k">for</span> name <span class="tk-k">in</span> names]
+        self.types = [table.types[i] <span class="tk-k">for</span> i <span class="tk-k">in</span> self.positions]
+        self.tree = BTree(file)
+
+    <span class="tk-k">def</span> key(self, row):
+        <span class="tk-k">return</span> <span class="tk-s">b""</span>.join([sort_key(type_, row[i])
+                         <span class="tk-k">for</span> type_, i <span class="tk-k">in</span> zip(self.types, self.positions)])
+
+    <span class="tk-k">def</span> check(self, row):
+        <span class="tk-s">"""Refuse a value that must be unique and is there already."""</span>
+        <span class="tk-k">if</span> self.unique <span class="tk-k">and</span> <span class="tk-k">None</span> <span class="tk-k">not</span> <span class="tk-k">in</span> [row[i] <span class="tk-k">for</span> i <span class="tk-k">in</span> self.positions]:
+            key = self.key(row)
+            <span class="tk-k">for</span> _ <span class="tk-k">in</span> self.places(key, key + AFTER):
+                <span class="tk-k">raise</span> DatabaseError(<span class="tk-s">"23505"</span>, <span class="tk-s">"duplicate key value violates "</span>
+                                    <span class="tk-s">f'</span><span class="tk-s">unique constraint "</span>{self.name}<span class="tk-s">"</span><span class="tk-s">'</span>)
+
+    <span class="tk-k">def</span> insert(self, row, place):
+        self.tree.insert(self.key(row) + PLACE.pack(*place))
+
+    <span class="tk-k">def</span> places(self, low, high):
+        <span class="tk-k">for</span> entry <span class="tk-k">in</span> self.tree.scan(low, high):
+            <span class="tk-k">yield</span> PLACE.unpack(entry[-PLACE.size:])
+
+    <span class="tk-k">def</span> build(self):
+        <span class="tk-s">"""Fill a new index with the rows that exist already."""</span>
+        <span class="tk-k">for</span> row <span class="tk-k">in</span> sorted(self.table.scan(), key=self.key):
+            self.check(row)
+            self.insert(row, row[-1])
+</code></pre></div>
+<p>Sorting the rows before <code>build</code> stores them is worth it: every new entry goes to the far right, and the pages end up nearly full.</p>
+<p>A unique index makes sure that no value appears twice. NULL is an exception, because two unknown values are not known to be equal.</p>
+<p>The table keeps its indexes up to date:</p>
+<div class="excerpt"><header><span><b>table.py</b> <span class="do">Replace Table.insert</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="table.py: Replace Table.insert"><code data-code>    <span class="tk-k">def</span> insert(self, row):
+        self.check(row)
+        <span class="tk-k">for</span> index <span class="tk-k">in</span> self.indexes:
+            index.check(row)
+        place = self.heap.insert(self.layout.encode(row))
+        <span class="tk-k">for</span> index <span class="tk-k">in</span> self.indexes:
+            index.insert(row, place)
+        <span class="tk-k">return</span> place
+
+    <span class="tk-k">def</span> read(self, place):
+        <span class="tk-s">"""One row by its address, or None."""</span>
+        record = self.heap.read(place)
+        <span class="tk-k">if</span> record <span class="tk-k">is</span> <span class="tk-k">not</span> <span class="tk-k">None</span>:
+            <span class="tk-k">return</span> self.layout.decode(record) + (place,)
+</code></pre></div>
+<div class="excerpt"><header><span><b>table.py</b> <span class="do">Add to the function Table.__init__</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="table.py: Add to the function Table.__init__"><span class="ctx">class Table:
+    def __init__(self, number, name, fields, file):
+        ...
+</span><code data-code>        self.indexes = []
+</code></pre></div>
+<p>And the catalog remembers them:</p>
+<div class="excerpt"><header><span><b>catalog.py</b> <span class="do">Add to the class Catalog</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="catalog.py: Add to the class Catalog"><span class="ctx">class Catalog:
+    ...
+</span><code data-code>    <span class="tk-k">def</span> load_index(self, number, details):
+        table = next(table <span class="tk-k">for</span> table <span class="tk-k">in</span> self.tables.values()
+                     <span class="tk-k">if</span> table.number == details[<span class="tk-s">"table"</span>])
+        index = Index(number, details[<span class="tk-s">"name"</span>], table, details[<span class="tk-s">"columns"</span>],
+                      details[<span class="tk-s">"unique"</span>], self.pool.open(<span class="tk-s">f"</span>{number}<span class="tk-s">.db</span><span class="tk-s">"</span>))
+        table.indexes.append(index)
+
+    <span class="tk-k">def</span> index(self, name):
+        <span class="tk-k">for</span> table <span class="tk-k">in</span> self.tables.values():
+            <span class="tk-k">for</span> index <span class="tk-k">in</span> table.indexes:
+                <span class="tk-k">if</span> index.name == name:
+                    <span class="tk-k">return</span> index
+
+    <span class="tk-k">def</span> free(self, name):
+        <span class="tk-s">"""Refuse a name that is taken."""</span>
+        <span class="tk-k">if</span> name <span class="tk-k">in</span> self.tables <span class="tk-k">or</span> self.index(name):
+            <span class="tk-k">raise</span> DatabaseError(<span class="tk-s">"42P07"</span>, <span class="tk-s">f'</span><span class="tk-s">relation "</span>{name}<span class="tk-s">" already exists</span><span class="tk-s">'</span>)
+
+    <span class="tk-k">def</span> new_index(self, name, table, columns, unique=<span class="tk-k">False</span>):
+        <span class="tk-s">"""An empty index. Nobody else knows it before `add_index`."""</span>
+        table = self.table(table)
+        <span class="tk-k">for</span> column <span class="tk-k">in</span> columns:
+            <span class="tk-k">if</span> column <span class="tk-k">not</span> <span class="tk-k">in</span> [field.name <span class="tk-k">for</span> field <span class="tk-k">in</span> table.fields]:
+                <span class="tk-k">raise</span> DatabaseError(
+                    <span class="tk-s">"42703"</span>, <span class="tk-s">f'</span><span class="tk-s">column "</span>{column}<span class="tk-s">" does not exist</span><span class="tk-s">'</span>)
+        name = name <span class="tk-k">or</span> <span class="tk-s">"_"</span>.join([table.name, *columns, <span class="tk-s">"idx"</span>])
+        self.free(name)
+        number, self.next = self.next, self.next + 1
+        <span class="tk-k">return</span> Index(number, name, table, columns, unique,
+                     self.pool.open(<span class="tk-s">f"</span>{number}<span class="tk-s">.db</span><span class="tk-s">"</span>))
+
+    <span class="tk-k">def</span> add_index(self, index):
+        self.remember(<span class="tk-s">"index"</span>, {
+            <span class="tk-s">"name"</span>: index.name, <span class="tk-s">"table"</span>: index.table.number,
+            <span class="tk-s">"columns"</span>: index.names, <span class="tk-s">"unique"</span>: index.unique}, index.number)
+
+    <span class="tk-k">def</span> drop_index(self, index):
+        self.forget(index.number)
+        index.table.indexes.remove(index)
+        self.pool.drop(<span class="tk-s">f"</span>{index.number}<span class="tk-s">.db</span><span class="tk-s">"</span>)
+</code></pre></div>
+<div class="excerpt"><header><span><b>catalog.py</b> <span class="do">Add to the imports</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="catalog.py: Add to the imports"><code data-code><span class="tk-k">from</span> index <span class="tk-k">import</span> Index
+</code></pre></div>
+<p>A new index is filled first and added to the catalog afterwards. So nobody can ever find one that is half full. It needs its number early, because the number is also the name of its file:</p>
+<div class="excerpt"><header><span><b>catalog.py</b> <span class="do">Replace Catalog.remember</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="catalog.py: Replace Catalog.remember"><code data-code>    <span class="tk-k">def</span> remember(self, kind, details, number=<span class="tk-k">None</span>):
+        <span class="tk-s">"""Write an entry, with a number that nobody had before."""</span>
+        <span class="tk-k">if</span> number <span class="tk-k">is</span> <span class="tk-k">None</span>:
+            number, self.next = self.next, self.next + 1
+        entry = ENTRY.encode((number, kind, json.dumps(details)))
+        self.places[number] = self.heap.insert(entry)
+        getattr(self, <span class="tk-s">"load_"</span> + kind)(number, details)
+        <span class="tk-k">return</span> number
+</code></pre></div>
+<div class="excerpt"><header><span><b>catalog.py</b> <span class="do">Replace Catalog.drop_table</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="catalog.py: Replace Catalog.drop_table"><code data-code>    <span class="tk-k">def</span> drop_table(self, name):
+        table = self.table(name)
+        <span class="tk-k">for</span> index <span class="tk-k">in</span> list(table.indexes):
+            self.drop_index(index)
+        self.forget(table.number)
+        <span class="tk-k">del</span> self.tables[name]
+        self.pool.drop(<span class="tk-s">f"</span>{table.number}<span class="tk-s">.db</span><span class="tk-s">"</span>)
+</code></pre></div>
+<h2 id="step-6-say-it-in-sql"><span class="step">Step 6</span>Say it in SQL</h2>
+<p>People write <code>CREATE INDEX</code>, and they write <code>PRIMARY KEY</code> or <code>UNIQUE</code> next to a column. A primary key is a unique index whose columns may not be NULL.</p>
+<div class="excerpt"><header><span><b>sql.py</b> <span class="do">Replace CreateTable</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="sql.py: Replace CreateTable"><code data-code>@dataclass
+<span class="tk-k">class</span> CreateTable:
+    name: str
+    fields: list
+    keys: list                     <span class="tk-c"># pairs: PRIMARY or UNIQUE, column names</span>
+
+
+@dataclass
+<span class="tk-k">class</span> CreateIndex:
+    name: str
+    table: str
+    columns: list
+    unique: bool = <span class="tk-k">False</span>
+
+
+@dataclass
+<span class="tk-k">class</span> DropIndex:
+    name: str
+
+
+@dataclass
+<span class="tk-k">class</span> Explain:
+    query: object
+</code></pre></div>
+<div class="excerpt"><header><span><b>sql.py</b> <span class="do">Replace Parser.parse_create</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="sql.py: Replace Parser.parse_create"><code data-code>    <span class="tk-k">def</span> parse_create(self):
+        <span class="tk-k">if</span> self.accept(<span class="tk-s">"unique"</span>):
+            self.expect(<span class="tk-s">"index"</span>)
+            <span class="tk-k">return</span> self.create_index(unique=<span class="tk-k">True</span>)
+        kind = self.accept(<span class="tk-s">"table"</span>, <span class="tk-s">"index"</span>) <span class="tk-k">or</span> self.wrong()
+        <span class="tk-k">return</span> getattr(self, <span class="tk-s">"create_"</span> + kind)()
+
+    <span class="tk-k">def</span> create_index(self, unique=<span class="tk-k">False</span>):
+        name = <span class="tk-k">None</span> <span class="tk-k">if</span> self.next_is(<span class="tk-s">"on"</span>) <span class="tk-k">else</span> self.name()
+        self.expect(<span class="tk-s">"on"</span>)
+        table = self.name()
+        self.expect(<span class="tk-s">"("</span>)
+        columns = self.list_of(self.name)
+        self.expect(<span class="tk-s">")"</span>)
+        <span class="tk-k">return</span> CreateIndex(name, table, columns, unique)
+
+    <span class="tk-k">def</span> parse_explain(self):
+        <span class="tk-k">return</span> Explain(self.statement())
+</code></pre></div>
+<div class="excerpt"><header><span><b>sql.py</b> <span class="do">Replace Parser.create_table</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="sql.py: Replace Parser.create_table"><code data-code>    <span class="tk-k">def</span> create_table(self):
+        name, keys = self.name(), []
+        self.expect(<span class="tk-s">"("</span>)
+        fields = self.list_of(<span class="tk-k">lambda</span>: self.field(keys))
+        self.expect(<span class="tk-s">")"</span>)
+        <span class="tk-k">return</span> CreateTable(name, [f <span class="tk-k">for</span> f <span class="tk-k">in</span> fields <span class="tk-k">if</span> f], keys)
+</code></pre></div>
+<div class="excerpt"><header><span><b>sql.py</b> <span class="do">Replace Parser.field</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="sql.py: Replace Parser.field"><code data-code>    <span class="tk-k">def</span> field(self, keys):
+        <span class="tk-s">"""A column, or a PRIMARY KEY (a, b) for several columns."""</span>
+        <span class="tk-k">if</span> kind := self.accept(<span class="tk-s">"primary"</span>, <span class="tk-s">"unique"</span>):
+            <span class="tk-k">if</span> kind == <span class="tk-s">"primary"</span>:
+                self.expect(<span class="tk-s">"key"</span>)
+            self.expect(<span class="tk-s">"("</span>)
+            keys.append((kind, self.list_of(self.name)))
+            self.expect(<span class="tk-s">")"</span>)
+            <span class="tk-k">return</span> <span class="tk-k">None</span>
+        name, type_, required = self.name(), self.type(), <span class="tk-k">False</span>
+        <span class="tk-k">while</span> word := self.accept(<span class="tk-s">"not"</span>, <span class="tk-s">"primary"</span>, <span class="tk-s">"unique"</span>):
+            <span class="tk-k">if</span> word == <span class="tk-s">"not"</span>:
+                self.expect(<span class="tk-s">"null"</span>)
+                required = <span class="tk-k">True</span>
+                <span class="tk-k">continue</span>
+            <span class="tk-k">if</span> word == <span class="tk-s">"primary"</span>:
+                self.expect(<span class="tk-s">"key"</span>)
+            keys.append((word, [name]))
+        <span class="tk-k">return</span> Field(name, type_, required)
+</code></pre></div>
+<div class="excerpt"><header><span><b>sql.py</b> <span class="do">Replace Parser.parse_drop</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="sql.py: Replace Parser.parse_drop"><code data-code>    <span class="tk-k">def</span> parse_drop(self):
+        <span class="tk-k">if</span> self.accept(<span class="tk-s">"index"</span>):
+            <span class="tk-k">return</span> DropIndex(self.name())
+        self.expect(<span class="tk-s">"table"</span>)
+        <span class="tk-k">return</span> DropTable(self.name())
+</code></pre></div>
+<p><code>primary</code> and <code>unique</code> now have a meaning inside <code>CREATE TABLE</code>, so they cannot be column names there any more. PostgreSQL reserves them too:</p>
+<div class="excerpt"><header><span><b>sql.py</b> <span class="do">Replace RESERVED</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="sql.py: Replace RESERVED"><code data-code>RESERVED = set(<span class="tk-s">"""select from where group having order limit offset on join
+    inner left and or not in is like between as asc desc distinct values set
+    null true false for using cross primary unique"""</span>.split())
+</code></pre></div>
+<div class="excerpt"><header><span><b>database.py</b> <span class="do">Replace Database.run_createtable</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="database.py: Replace Database.run_createtable"><code data-code>    <span class="tk-k">def</span> run_createtable(self, statement):
+        fields = statement.fields
+        <span class="tk-k">for</span> kind, columns <span class="tk-k">in</span> statement.keys:
+            <span class="tk-k">for</span> name <span class="tk-k">in</span> columns:
+                <span class="tk-k">if</span> name <span class="tk-k">not</span> <span class="tk-k">in</span> [field.name <span class="tk-k">for</span> field <span class="tk-k">in</span> fields]:
+                    <span class="tk-k">raise</span> DatabaseError(<span class="tk-s">"42703"</span>, <span class="tk-s">f'</span><span class="tk-s">column "</span>{name}<span class="tk-s">" named in </span><span class="tk-s">'</span>
+                                        <span class="tk-s">"key does not exist"</span>)
+            <span class="tk-k">if</span> kind == <span class="tk-s">"primary"</span>:
+                fields = [field._replace(required=field.required
+                                         <span class="tk-k">or</span> field.name <span class="tk-k">in</span> columns)
+                          <span class="tk-k">for</span> field <span class="tk-k">in</span> fields]
+        table = statement.name
+        keys = {<span class="tk-s">f"</span>{table}<span class="tk-s">_pkey</span><span class="tk-s">"</span> <span class="tk-k">if</span> kind == <span class="tk-s">"primary"</span>
+                <span class="tk-k">else</span> <span class="tk-s">"_"</span>.join([table, *columns, <span class="tk-s">"key"</span>]): columns
+                <span class="tk-k">for</span> kind, columns <span class="tk-k">in</span> statement.keys}
+        <span class="tk-k">for</span> name <span class="tk-k">in</span> keys:
+            self.catalog.free(name)
+        self.make_table(table, fields, keys)
+        <span class="tk-k">return</span> Result(<span class="tk-s">"CREATE TABLE"</span>)
+
+    <span class="tk-k">def</span> make_table(self, table, fields, keys):
+        self.catalog.create_table(table, fields)
+        <span class="tk-k">for</span> name, columns <span class="tk-k">in</span> keys.items():
+            self.catalog.add_index(self.catalog.new_index(
+                name, table, columns, unique=<span class="tk-k">True</span>))
+
+    <span class="tk-k">def</span> run_createindex(self, statement):
+        index = self.catalog.new_index(statement.name, statement.table,
+                                       statement.columns, statement.unique)
+        <span class="tk-k">try</span>:
+            index.build()
+        <span class="tk-k">except</span> DatabaseError:          <span class="tk-c"># two rows with the same value</span>
+            self.pool.drop(<span class="tk-s">f"</span>{index.number}<span class="tk-s">.db</span><span class="tk-s">"</span>)
+            <span class="tk-k">raise</span>
+        self.catalog.add_index(index)
+        <span class="tk-k">return</span> Result(<span class="tk-s">"CREATE INDEX"</span>)
+
+    <span class="tk-k">def</span> run_dropindex(self, statement):
+        index = self.catalog.index(statement.name)
+        <span class="tk-k">if</span> <span class="tk-k">not</span> index:
+            <span class="tk-k">raise</span> DatabaseError(
+                <span class="tk-s">"42704"</span>, <span class="tk-s">f'</span><span class="tk-s">index "</span>{statement.name}<span class="tk-s">" does not exist</span><span class="tk-s">'</span>)
+        self.catalog.drop_index(index)
+        <span class="tk-k">return</span> Result(<span class="tk-s">"DROP INDEX"</span>)
+</code></pre></div>
+<h2 id="step-7-use-the-index"><span class="step">Step 7</span>Use the index</h2>
+<p>An index that no query uses is a waste. The planner has to notice that <code>WHERE id = 4711</code> fits an index on <code>id</code>.</p>
+<p>First cut the condition at every <code>AND</code>. Then look for parts of the form “column, comparison, constant”. For an index on <code>(concert, day)</code>, the condition <code>concert = 'Rain Trio' AND day &gt; '2027-05-01'</code> narrows the search to one stretch of the leaves: everything that starts with Rain Trio and a day after the first of May. A condition on <code>day</code> alone does not help, just as a phone book does not help you find a first name.</p>
+<div class="excerpt"><header><span><b>access.py</b> <span class="do">New file</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="access.py: New file"><code data-code><span class="tk-s">"""Finds out which stretch of an index a condition needs."""</span>
+<span class="tk-k">from</span> expressions <span class="tk-k">import</span> Compiler
+<span class="tk-k">from</span> index <span class="tk-k">import</span> AFTER
+<span class="tk-k">from</span> sql <span class="tk-k">import</span> Call, Column, parts
+<span class="tk-k">from</span> values <span class="tk-k">import</span> BIGINT, INTEGER, sort_key
+
+MIRROR = {<span class="tk-s">"="</span>: <span class="tk-s">"="</span>, <span class="tk-s">"&lt;"</span>: <span class="tk-s">"&gt;"</span>, <span class="tk-s">"&lt;="</span>: <span class="tk-s">"&gt;="</span>, <span class="tk-s">"&gt;"</span>: <span class="tk-s">"&lt;"</span>, <span class="tk-s">"&gt;="</span>: <span class="tk-s">"&lt;="</span>}
+
+
+<span class="tk-k">def</span> split_and(tree):
+    <span class="tk-s">"""The parts of a condition that all have to be true."""</span>
+    <span class="tk-k">if</span> isinstance(tree, Call) <span class="tk-k">and</span> tree.name == <span class="tk-s">"and"</span>:
+        <span class="tk-k">return</span> split_and(tree.args[0]) + split_and(tree.args[1])
+    <span class="tk-k">return</span> [] <span class="tk-k">if</span> tree <span class="tk-k">is</span> <span class="tk-k">None</span> <span class="tk-k">else</span> [tree]
+
+
+<span class="tk-k">def</span> is_constant(tree):
+    <span class="tk-k">return</span> <span class="tk-k">not</span> any(isinstance(part, Column) <span class="tk-k">for</span> part <span class="tk-k">in</span> parts(tree))
+
+
+<span class="tk-k">def</span> comparisons(conditions, columns):
+    <span class="tk-s">"""Yields (column name, operator, type and value) for simple parts."""</span>
+    compiler = Compiler(columns)
+    <span class="tk-k">for</span> tree <span class="tk-k">in</span> conditions:
+        <span class="tk-k">if</span> <span class="tk-k">not</span> isinstance(tree, Call) <span class="tk-k">or</span> tree.name <span class="tk-k">not</span> <span class="tk-k">in</span> MIRROR:
+            <span class="tk-k">continue</span>
+        (a, b), name = tree.args, tree.name
+        <span class="tk-k">if</span> isinstance(b, Column) <span class="tk-k">and</span> is_constant(a):
+            a, b, name = b, a, MIRROR[name]
+        <span class="tk-k">if</span> isinstance(a, Column) <span class="tk-k">and</span> is_constant(b):
+            type_ = compiler.compile(a).type
+            typed = compiler.adapt(compiler.compile(b), type_)
+            whole = typed.type <span class="tk-k">in</span> (INTEGER, BIGINT)
+            <span class="tk-k">if</span> typed.type == type_ <span class="tk-k">or</span> whole <span class="tk-k">and</span> type_ <span class="tk-k">in</span> (INTEGER, BIGINT):
+                <span class="tk-k">yield</span> a.name, name, typed.run(())
+
+
+<span class="tk-k">def</span> stretch(index, found):
+    <span class="tk-s">"""(low, high, how many columns were used) in the index."""</span>
+    prefix, used = <span class="tk-s">b""</span>, 0
+    <span class="tk-k">for</span> name, type_ <span class="tk-k">in</span> zip(index.names, index.types):
+        here = [(op, value) <span class="tk-k">for</span> column, op, value <span class="tk-k">in</span> found
+                <span class="tk-k">if</span> column == name <span class="tk-k">and</span> value <span class="tk-k">is</span> <span class="tk-k">not</span> <span class="tk-k">None</span>]
+        equal = [value <span class="tk-k">for</span> op, value <span class="tk-k">in</span> here <span class="tk-k">if</span> op == <span class="tk-s">"="</span>]
+        <span class="tk-k">if</span> equal:
+            prefix += sort_key(type_, equal[0])
+            used += 1
+            <span class="tk-k">continue</span>
+        low, high = prefix, prefix + <span class="tk-s">b"\1"</span>     <span class="tk-c"># everything but NULL</span>
+        <span class="tk-k">for</span> op, value <span class="tk-k">in</span> here:
+            key = prefix + sort_key(type_, value)
+            <span class="tk-k">if</span> op <span class="tk-k">in</span> (<span class="tk-s">"&gt;"</span>, <span class="tk-s">"&gt;="</span>):
+                low = max(low, key <span class="tk-k">if</span> op == <span class="tk-s">"&gt;="</span> <span class="tk-k">else</span> key + AFTER)
+            <span class="tk-k">else</span>:
+                high = min(high, key <span class="tk-k">if</span> op == <span class="tk-s">"&lt;"</span> <span class="tk-k">else</span> key + AFTER)
+        <span class="tk-k">if</span> here:
+            <span class="tk-k">return</span> low, high, used + 0.5
+        <span class="tk-k">break</span>
+    <span class="tk-k">return</span> prefix, prefix + AFTER, used
+</code></pre></div>
+<p>The new step reads the places from the index and gets each row from the table:</p>
+<div class="excerpt"><header><span><b>nodes.py</b> <span class="do">Add to the end</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="nodes.py: Add to the end"><code data-code><span class="tk-k">class</span> IndexScan(Node):
+    <span class="tk-k">def</span> __init__(self, table, alias, index, low, high):
+        self.table, self.columns = table, table.columns(alias)
+        self.index, self.low, self.high = index, low, high
+
+    <span class="tk-k">def</span> rows(self):
+        <span class="tk-k">for</span> place <span class="tk-k">in</span> self.index.places(self.low, self.high):
+            <span class="tk-k">yield</span> self.table.read(place)
+</code></pre></div>
+<div class="excerpt"><header><span><b>planner.py</b> <span class="do">Replace Planner.read</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="planner.py: Replace Planner.read"><code data-code>    <span class="tk-k">def</span> read(self, select):
+        <span class="tk-s">"""The rows of the tables that satisfy WHERE."""</span>
+        <span class="tk-k">if</span> <span class="tk-k">not</span> select.tables:
+            node = OneRow()
+        <span class="tk-k">elif</span> select.tables[0].args <span class="tk-k">is</span> <span class="tk-k">not</span> <span class="tk-k">None</span>:
+            node = Series(select.tables[0])
+        <span class="tk-k">else</span>:
+            source, = select.tables
+            node = self.scan(source, split_and(select.where))
+        <span class="tk-k">if</span> select.where:
+            <span class="tk-k">if</span> any(is_aggregate(part) <span class="tk-k">for</span> part <span class="tk-k">in</span> parts(select.where)):
+                <span class="tk-k">raise</span> DatabaseError(<span class="tk-s">"42803"</span>, <span class="tk-s">"aggregate functions are not "</span>
+                                    <span class="tk-s">"allowed in WHERE"</span>)
+            test = Compiler(node.columns).condition(select.where, <span class="tk-s">"WHERE"</span>)
+            node = Filter(node, test)
+            node.text = show(select.where)
+        <span class="tk-k">return</span> node
+
+    <span class="tk-k">def</span> scan(self, source, conditions):
+        <span class="tk-s">"""Take the index that fits best, or read the whole table."""</span>
+        table = self.catalog.table(source.table)
+        found = list(comparisons(conditions, table.columns(source.alias)))
+        best = <span class="tk-k">None</span>
+        <span class="tk-k">for</span> index <span class="tk-k">in</span> table.indexes:
+            low, high, used = stretch(index, found)
+            <span class="tk-k">if</span> used <span class="tk-k">and</span> (best <span class="tk-k">is</span> <span class="tk-k">None</span> <span class="tk-k">or</span> used &gt; best[0]):
+                best = used, index, low, high
+        <span class="tk-k">if</span> best:
+            <span class="tk-k">return</span> IndexScan(table, source.alias, *best[1:])
+        <span class="tk-k">return</span> TableScan(table, source.alias)
+</code></pre></div>
+<p>The <code>Filter</code> stays on top and checks the whole condition again. The index only makes sure that few rows arrive there. So a condition like <code>id = 4711 AND NOT paid</code> works without any extra code.</p>
+<h2 id="step-8-a-big-table-and-a-look-at-the-plan"><span class="step">Step 8</span>A big table, and a look at the plan</h2>
+<p>With five orders you will not notice any difference. PostgreSQL has a handy function to make up many rows, <code>generate_series(1, 1000)</code>. It behaves like a table with the numbers from 1 to 1000. Together with <code>INSERT ... SELECT</code> it fills a table in one line.</p>
+<div class="excerpt"><header><span><b>sql.py</b> <span class="do">Replace From</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="sql.py: Replace From"><code data-code><span class="tk-k">class</span> From(NamedTuple):
+    <span class="tk-s">"""A table in a query, and the name it goes by there."""</span>
+    table: str
+    alias: str
+    args: tuple = <span class="tk-k">None</span>             <span class="tk-c"># for generate_series(1, 10)</span>
+</code></pre></div>
+<div class="excerpt"><header><span><b>sql.py</b> <span class="do">Replace Insert</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="sql.py: Replace Insert"><code data-code>@dataclass
+<span class="tk-k">class</span> Insert:
+    table: str
+    names: list
+    rows: list = ()
+    query: object = <span class="tk-k">None</span>           <span class="tk-c"># INSERT INTO ... SELECT ...</span>
+</code></pre></div>
+<div class="excerpt"><header><span><b>sql.py</b> <span class="do">Replace Parser.source</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="sql.py: Replace Parser.source"><code data-code>    <span class="tk-k">def</span> source(self):
+        name = self.name()
+        args = self.arguments() <span class="tk-k">if</span> self.accept(<span class="tk-s">"("</span>) <span class="tk-k">else</span> <span class="tk-k">None</span>
+        token = self.tokens[self.at]
+        <span class="tk-k">if</span> self.accept(<span class="tk-s">"as"</span>) <span class="tk-k">or</span> token.kind == <span class="tk-s">"name"</span> <span class="tk-k">or</span> (
+                token.kind == <span class="tk-s">"word"</span> <span class="tk-k">and</span> token.value <span class="tk-k">not</span> <span class="tk-k">in</span> RESERVED):
+            <span class="tk-k">return</span> From(name, self.name(), args)
+        <span class="tk-k">return</span> From(name, name, args)
+</code></pre></div>
+<div class="excerpt"><header><span><b>sql.py</b> <span class="do">Replace Parser.parse_insert</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="sql.py: Replace Parser.parse_insert"><code data-code>    <span class="tk-k">def</span> parse_insert(self):
+        self.expect(<span class="tk-s">"into"</span>)
+        table, names = self.name(), <span class="tk-k">None</span>
+        <span class="tk-k">if</span> self.accept(<span class="tk-s">"("</span>):
+            names = self.list_of(self.name)
+            self.expect(<span class="tk-s">")"</span>)
+        <span class="tk-k">if</span> self.accept(<span class="tk-s">"select"</span>):
+            <span class="tk-k">return</span> Insert(table, names, query=self.parse_select())
+        self.expect(<span class="tk-s">"values"</span>)
+        <span class="tk-k">return</span> Insert(table, names, self.list_of(self.row))
+</code></pre></div>
+<div class="excerpt"><header><span><b>nodes.py</b> <span class="do">Add to the end</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="nodes.py: Add to the end"><code data-code><span class="tk-k">class</span> Series(Node):
+    <span class="tk-s">"""generate_series(1, 5) is a table with one column."""</span>
+
+    <span class="tk-k">def</span> __init__(self, source):
+        <span class="tk-k">if</span> source.table != <span class="tk-s">"generate_series"</span> <span class="tk-k">or</span> len(source.args) != 2:
+            <span class="tk-k">raise</span> DatabaseError(<span class="tk-s">"42883"</span>, <span class="tk-s">"the only function here is "</span>
+                                <span class="tk-s">"generate_series(first, last)"</span>)
+        compiler = Compiler()
+        first, last = (compiler.adapt(compiler.compile(arg), INTEGER)
+                       <span class="tk-k">for</span> arg <span class="tk-k">in</span> source.args)
+        self.first, self.last = first.run(()), last.run(())
+        self.columns = [Visible(source.alias, source.alias, INTEGER)]
+
+    <span class="tk-k">def</span> rows(self):
+        <span class="tk-k">return</span> ((n,) <span class="tk-k">for</span> n <span class="tk-k">in</span> range(self.first, self.last + 1))
+</code></pre></div>
+<div class="excerpt"><header><span><b>nodes.py</b> <span class="do">Add to the imports</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="nodes.py: Add to the imports"><code data-code>
+<span class="tk-k">from</span> errors <span class="tk-k">import</span> DatabaseError
+<span class="tk-k">from</span> expressions <span class="tk-k">import</span> Compiler, Visible
+<span class="tk-k">from</span> values <span class="tk-k">import</span> INTEGER
+</code></pre></div>
+<div class="excerpt"><header><span><b>database.py</b> <span class="do">Replace Database.run_insert</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="database.py: Replace Database.run_insert"><code data-code>    <span class="tk-k">def</span> run_insert(self, statement):
+        table = self.catalog.table(statement.table)
+        names = [field.name <span class="tk-k">for</span> field <span class="tk-k">in</span> table.fields]
+        chosen = statement.names <span class="tk-k">or</span> names
+        <span class="tk-k">for</span> name <span class="tk-k">in</span> chosen:
+            <span class="tk-k">if</span> name <span class="tk-k">not</span> <span class="tk-k">in</span> names:
+                <span class="tk-k">raise</span> DatabaseError(<span class="tk-s">"42703"</span>, <span class="tk-s">f'</span><span class="tk-s">column "</span>{name}<span class="tk-s">" of relation </span><span class="tk-s">'</span>
+                                    <span class="tk-s">f'</span><span class="tk-s">"</span>{table.name}<span class="tk-s">" does not exist</span><span class="tk-s">'</span>)
+        <span class="tk-k">if</span> statement.query:
+            rows = self.rows_from(statement.query, table, chosen)
+        <span class="tk-k">else</span>:
+            rows = [self.new_row(table, chosen, row)
+                    <span class="tk-k">for</span> row <span class="tk-k">in</span> statement.rows]
+        <span class="tk-k">for</span> row <span class="tk-k">in</span> rows:
+            table.insert(row)
+        <span class="tk-k">return</span> Result(<span class="tk-s">f"</span><span class="tk-s">INSERT 0 </span>{len(rows)}<span class="tk-s">"</span>)
+
+    <span class="tk-k">def</span> rows_from(self, query, table, chosen):
+        <span class="tk-s">"""The rows of a query, brought into the shape of a table."""</span>
+        node, header = self.plan(query)
+        slots = [Slot(i, type_, name)
+                 <span class="tk-k">for</span> i, (name, type_) <span class="tk-k">in</span> enumerate(header)]
+        <span class="tk-k">if</span> len(slots) &gt; len(chosen):
+            <span class="tk-k">raise</span> DatabaseError(
+                <span class="tk-s">"42601"</span>, <span class="tk-s">"INSERT has more expressions than target columns"</span>)
+        given = dict(zip(chosen, slots))
+        runs = [assign(Compiler(), field, given.get(field.name, NULL)).run
+                <span class="tk-k">for</span> field <span class="tk-k">in</span> table.fields]
+        <span class="tk-k">return</span> [tuple([run(row) <span class="tk-k">for</span> run <span class="tk-k">in</span> runs]) <span class="tk-k">for</span> row <span class="tk-k">in</span> node.rows()]
+</code></pre></div>
+<div class="excerpt"><header><span><b>database.py</b> <span class="do">Add to the class Database</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="database.py: Add to the class Database"><span class="ctx">class Database:
+    ...
+</span><code data-code>    <span class="tk-k">def</span> run_explain(self, statement):
+        <span class="tk-k">if</span> <span class="tk-k">not</span> isinstance(statement.query, Select):
+            <span class="tk-k">raise</span> DatabaseError(<span class="tk-s">"0A000"</span>, <span class="tk-s">"EXPLAIN only knows SELECT"</span>)
+        node, _ = self.plan(statement.query)
+        <span class="tk-k">return</span> Result(<span class="tk-s">"EXPLAIN"</span>, [(<span class="tk-s">"QUERY PLAN"</span>, TEXT)],
+                      [(line,) <span class="tk-k">for</span> line <span class="tk-k">in</span> explain(node)])
+</code></pre></div>
+<div class="excerpt"><header><span><b>database.py</b> <span class="do">Add to the imports</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="database.py: Add to the imports"><code data-code><span class="tk-k">from</span> explain <span class="tk-k">import</span> explain
+<span class="tk-k">from</span> sql <span class="tk-k">import</span> NULL, Select, Slot
+</code></pre></div>
+<p><code>EXPLAIN</code> shows which steps the planner chose, without running them. Every database has it, and it is the first thing to look at when a query is slow.</p>
+<div class="excerpt"><header><span><b>explain.py</b> <span class="do">New file</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="explain.py: New file"><code data-code><span class="tk-s">"""EXPLAIN: a plan as text."""</span>
+<span class="tk-k">from</span> nodes <span class="tk-k">import</span> Filter, IndexScan, TableScan
+
+
+<span class="tk-k">def</span> label(node):
+    <span class="tk-k">if</span> isinstance(node, TableScan):
+        <span class="tk-k">return</span> <span class="tk-s">f"</span><span class="tk-s">Table scan on </span>{node.table.name}<span class="tk-s">"</span>
+    <span class="tk-k">if</span> isinstance(node, IndexScan):
+        <span class="tk-k">return</span> <span class="tk-s">f"</span><span class="tk-s">Index scan on </span>{node.table.name}<span class="tk-s"> using </span>{node.index.name}<span class="tk-s">"</span>
+    <span class="tk-k">if</span> isinstance(node, Filter):
+        <span class="tk-k">return</span> <span class="tk-s">f"</span><span class="tk-s">Filter: </span>{node.text}<span class="tk-s">"</span>
+    <span class="tk-k">return</span> type(node).__name__
+
+
+<span class="tk-k">def</span> explain(node, depth=0):
+    <span class="tk-k">yield</span> <span class="tk-s">"   "</span> * depth + (<span class="tk-s">"-&gt; "</span> <span class="tk-k">if</span> depth <span class="tk-k">else</span> <span class="tk-s">""</span>) + label(node)
+    <span class="tk-k">if</span> node.source:
+        <span class="tk-k">yield</span> <span class="tk-k">from</span> explain(node.source, depth + 1)
+</code></pre></div>
+<div class="excerpt"><header><span><b>sql.py</b> <span class="do">Add to the end</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="sql.py: Add to the end"><code data-code><span class="tk-k">def</span> show(tree):
+    <span class="tk-s">"""A tree as text, for people."""</span>
+    <span class="tk-k">if</span> isinstance(tree, Constant):
+        value = tree.value
+        <span class="tk-k">return</span> <span class="tk-s">"NULL"</span> <span class="tk-k">if</span> value <span class="tk-k">is</span> <span class="tk-k">None</span> <span class="tk-k">else</span> (
+            <span class="tk-s">f"</span><span class="tk-s">'</span>{value}<span class="tk-s">'</span><span class="tk-s">"</span> <span class="tk-k">if</span> isinstance(value, str) <span class="tk-k">else</span> str(value).lower())
+    <span class="tk-k">if</span> isinstance(tree, Column):
+        <span class="tk-k">return</span> <span class="tk-s">f"</span>{tree.table}<span class="tk-s">.</span>{tree.name}<span class="tk-s">"</span> <span class="tk-k">if</span> tree.table <span class="tk-k">else</span> tree.name
+    <span class="tk-k">if</span> isinstance(tree, Cast):
+        <span class="tk-k">return</span> <span class="tk-s">f"</span>{show(tree.value)}<span class="tk-s">::</span>{tree.type.name}<span class="tk-s">"</span>
+    <span class="tk-k">if</span> isinstance(tree, Call):
+        parts = [show(arg) <span class="tk-k">for</span> arg <span class="tk-k">in</span> tree.args]
+        <span class="tk-k">if</span> tree.name == <span class="tk-s">"is null"</span>:
+            <span class="tk-k">return</span> <span class="tk-s">f"</span>{parts[0]}<span class="tk-s"> IS NULL</span><span class="tk-s">"</span>
+        <span class="tk-k">if</span> tree.name <span class="tk-k">not</span> <span class="tk-k">in</span> STRENGTH <span class="tk-k">or</span> len(parts) &lt; 2:
+            <span class="tk-k">return</span> <span class="tk-s">f"</span>{tree.name}<span class="tk-s">(</span>{<span class="tk-s">', '</span>.join(parts)}<span class="tk-s">)</span><span class="tk-s">"</span>
+        <span class="tk-k">if</span> tree.name <span class="tk-k">in</span> (<span class="tk-s">"and"</span>, <span class="tk-s">"or"</span>):
+            <span class="tk-k">return</span> <span class="tk-s">f"</span><span class="tk-s">(</span>{<span class="tk-s">f'</span><span class="tk-s"> </span>{tree.name.upper()}<span class="tk-s"> </span><span class="tk-s">'</span>.join(parts)}<span class="tk-s">)</span><span class="tk-s">"</span>
+        <span class="tk-k">return</span> <span class="tk-s">f"</span><span class="tk-s"> </span>{tree.name}<span class="tk-s"> </span><span class="tk-s">"</span>.join(parts)
+    <span class="tk-k">return</span> getattr(tree, <span class="tk-s">"name"</span>, <span class="tk-s">"*"</span>)
+</code></pre></div>
+<p>The planner needs a few more names at the top:</p>
+<div class="excerpt"><header><span><b>planner.py</b> <span class="do">Add to the imports</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="planner.py: Add to the imports"><code data-code><span class="tk-k">from</span> access <span class="tk-k">import</span> comparisons, split_and, stretch
+<span class="tk-k">from</span> nodes <span class="tk-k">import</span> IndexScan, Series
+<span class="tk-k">from</span> sql <span class="tk-k">import</span> show
+</code></pre></div>
+<h2 id="see-it-work">See it work</h2>
+<p>Start with an empty <code>data</code> folder. The data files look the same as before, so nothing breaks if you keep it, but the old <code>orders</code> table has other columns.</p>
+<div class="excerpt is-plain"><pre tabindex="0" role="region" aria-label="Terminal"><code data-code>nightowl=&gt; CREATE TABLE orders (id integer, concert text, buyer text, price integer);
+CREATE TABLE
+nightowl=&gt; INSERT INTO orders SELECT n, 'Concert ' || n % 40, 'Buyer ' || n, 2000 + n % 50 * 100 FROM generate_series(1, 20000) AS n;
+INSERT 0 20000
+nightowl=&gt; EXPLAIN SELECT * FROM orders WHERE id = 4711;
+          QUERY PLAN
+-------------------------------
+ Project
+    -&gt; Filter: id = 4711
+       -&gt; Table scan on orders
+(3 rows)
+
+nightowl=&gt; CREATE UNIQUE INDEX orders_id ON orders (id);
+CREATE INDEX
+nightowl=&gt; EXPLAIN SELECT * FROM orders WHERE id = 4711;
+                  QUERY PLAN
+-----------------------------------------------
+ Project
+    -&gt; Filter: id = 4711
+       -&gt; Index scan on orders using orders_id
+(3 rows)
+
+nightowl=&gt; SELECT * FROM orders WHERE id = 4711;
+  id  |  concert   |   buyer    | price
+------+------------+------------+-------
+ 4711 | Concert 31 | Buyer 4711 |  3100
+(1 row)
+
+nightowl=&gt; INSERT INTO orders VALUES (4711, 'Concert 1', 'Copy', 100);
+ERROR:  duplicate key value violates unique constraint "orders_id"
+</code></pre></div>
+<p>Type <code>\timing</code> in <code>psql</code> to see how long each query takes, and compare the time with and without the index.</p>
+<div class="excerpt is-plain"><pre tabindex="0" role="region" aria-label="Terminal"><code data-code>python check.py 6
+</code></pre></div>
+<h2 id="common-traps">Common traps</h2>
+<div class="trap"><p><strong>An index entry without a row.</strong> The index leads to a place. If the row there is gone or is another one now, you read nonsense. The order matters: store the row first, then the entry.</p></div>
+<div class="trap"><p><strong>Bytes that sort wrongly.</strong> Negative numbers are the classic mistake. In two’s complement, -1 is a row of ones and would sort after everything else.</p></div>
+<div class="trap"><p><strong>A split at the wrong moment.</strong> If a page is split only after the entry did not fit, the level above may be full as well, and you have to climb up. Splitting on the way down avoids that.</p></div>
+<h2 id="how-postgresql-does-it">How PostgreSQL does it</h2>
+<ul><li><strong>Many visitors at once.</strong> PostgreSQL’s B-tree lets several processes search and insert at the same time. Every page has a link to its right neighbour, on inner levels too, so a search can continue there if the page was split a moment ago. Your engine has one lock around everything.</li><li><strong>Shorter separators.</strong> In inner pages, PostgreSQL keeps only as many columns as are needed to tell two pages apart. More entries fit, and the tree stays flat.</li><li><strong>Many equal values.</strong> If a thousand rows have the same value, PostgreSQL stores it once with a list of places. Yours stores it a thousand times.</li><li><strong>Answers from the index alone.</strong> If the index contains all the columns a query needs, PostgreSQL may skip the table. Yours always reads the row.</li></ul>
+<h2 id="say-it-out-loud">Say it out loud</h2>
+<div class="qa"><div class="row"><span class="lab">IN:</span><span class="q">Why do databases use B+trees and not binary trees?</span></div><div class="row"><span class="lab">OUT:</span><div class="a">The slow part is getting a page. A binary tree has two children per node, so a million entries need about twenty levels, and each may lie in another page. A B+tree fills a whole page with entries and has hundreds of children per node. Three levels are enough for millions, and the leaves are linked, so ranges are cheap too.</div></div></div>
+<h2 id="test-yourself">Test yourself</h2>
+<details><summary>You have an index on &lt;code&gt;(concert, day)&lt;/code&gt;. Does it help with &lt;code&gt;WHERE day = '2027-05-14'&lt;/code&gt;?</summary>
+<p>No. The entries are sorted by concert first, so the rows of one day are spread over the whole index.</p>
+</details>
+<details><summary>Why are all leaves equally far from the root?</summary>
+<p>The tree never grows at the bottom. A page splits into two on the same level, and a new level appears only at the top, above everything.</p>
+</details>
+<details><summary>What does each index cost when you insert a row?</summary>
+<p>One more search down a tree and one more changed page, sometimes a split. A table with five indexes does that five times for every new row.</p>
+</details>
+<div class="done"><p>Does <code>python check.py 6</code> say that all passed? Then this chapter is done. Your progress stays in this browser.</p><button class="btn" type="button" data-finish="06_btree" hidden>Mark as done</button></div>
+</div>
+</article>
+<nav class="pager measure" aria-label="Before and next"><a href="run.html"><small>&larr; Before</small>Run a query</a><a href="join.html"><small>Next &rarr;</small>Two tables</a></nav>
+<footer class="footer">
+<span>An independent guide, not connected to the PostgreSQL project. For learning, not for real data.</span>
+<span><a href="https://github.com/JeyaVardhan-L/Make-your-own-Database/blob/main/LICENSE">MIT license</a> · <a href="https://github.com/JeyaVardhan-L/Make-your-own-Database/issues">Report a mistake</a></span>
+</footer>
+</main>
+<script src="assets/site.js" defer></script>
+<script src="assets/figures.js" defer></script>
+</body>
+</html>

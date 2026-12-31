@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>When something goes wrong · Build a database</title>
+<meta name="description" content="What the most common messages mean, and what to do about them.">
+<link rel="canonical" href="https://jeyavardhan-l.github.io/Make-your-own-Database/trouble.html">
+<meta property="og:title" content="When something goes wrong · Build a database">
+<meta property="og:description" content="What the most common messages mean, and what to do about them.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://jeyavardhan-l.github.io/Make-your-own-Database/trouble.html">
+<link rel="icon" href="assets/icon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&amp;family=Source+Serif+4:ital,opsz,wght@0,8..60,400;0,8..60,500;0,8..60,600;1,8..60,400&amp;display=swap">
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to the text</a>
+<header class="topbar">
+<a class="brand" href="index.html">Build a database <span>/ field guide</span></a>
+<nav class="nav" aria-label="Main"><a href="index.html">Guide</a><a href="start.html">Start</a><a href="https://github.com/JeyaVardhan-L/Make-your-own-Database">GitHub</a></nav>
+</header>
+<main class="page" id="main">
+<div class="backbar"><a class="backlink" href="index.html#contents">&larr; Contents</a></div>
+<div class="divider">When something goes wrong</div>
+<article>
+<header class="chapter-head"><h1>When something goes wrong</h1><p class="lede">What the most common messages mean, and what to do about them.</p></header>
+<div class="prose">
+
+<h2 id="the-checker">The checker</h2>
+<p><strong>“Nothing is listening on port …”</strong> Your server has not started, or it stopped again at once. The lines under the message are what it printed. If there is a <code>Traceback</code>, its last line names the mistake. Start the server by hand with <code>python workspace/main.py</code>, and you will see the same.</p>
+<p><strong>“The server closed the connection.”</strong> Your code has probably raised an exception in the wrong place. Look into the terminal of the server.</p>
+<p><strong>It passed yesterday, and now an old chapter fails.</strong> The later chapters replace functions of earlier ones. Compare your files with a fresh copy:</p>
+<div class="excerpt is-plain"><pre tabindex="0" role="region" aria-label="Terminal"><code data-code>python checkpoint.py 9
+</code></pre></div>
+<p>This writes the code of chapter 9 to <code>checkpoints/09</code>. Any editor that can compare two files will show you the difference. On macOS and Linux there is also <code>diff -r workspace checkpoints/09</code>.</p>
+<p><strong>A test takes very long.</strong> The tests for crashes and for many customers take up to a minute on a slow computer. If a test hangs for much longer, a transaction may be waiting for one that never ends.</p>
+<h2 id="the-server">The server</h2>
+<p><strong>“Address already in use”, or on Windows “Only one usage of each socket address”.</strong> Another server is already using this port. Often it is your own, in a forgotten terminal. Stop it, or use another port: <code>python workspace/main.py --port 5434</code>.</p>
+<p><strong><code>ModuleNotFoundError</code> or <code>ImportError</code>.</strong> A file or a line with <code>import</code> is missing. Look for the block with the label “Add to the imports” in the chapter.</p>
+<p><strong><code>IndentationError</code>.</strong> Python wants the same number of spaces for lines that belong together. When you copy a method, its first line needs four spaces.</p>
+<p><strong>It complains about the data, or shows nonsense, after you have changed the code.</strong> Some chapters change how data is written to the files. The chapter then tells you to delete the folder <code>data</code>. Everything in it is only practice data.</p>
+<p><strong>You have forgotten the password of the owner.</strong> There is no way back in. Delete the folder <code>data</code> and start again.</p>
+<h2 id="the-client">The client</h2>
+<p><strong><code>psql</code> asks for a password that you never set.</strong> You have reached another PostgreSQL on your computer. Check the port: yours is 5433, and PostgreSQL normally has 5432.</p>
+<p><strong><code>python</code> is not found.</strong> On macOS and Linux the command is often <code>python3</code>. On Windows, try <code>py</code>.</p>
+<p><strong>“syntax error at or near …”</strong> Either there is a mistake in the query, or your database does not know this part of SQL. Compare it with <a href="reference.html">all the SQL it knows</a>.</p>
+<p><strong>The search by meaning finds nothing sensible.</strong> Has every row a vector? A new row has none until you <code>UPDATE</code> it with <code>embed(…)</code>. Count them with <code>SELECT count(*), count(meaning) FROM events</code>.</p>
+<h2 id="still-stuck">Still stuck</h2>
+<p>Read the text of the step once more, slowly, and look at the gray lines above the code. They say where it belongs. If you think that the guide is wrong, open an issue on <a href="https://github.com/JeyaVardhan-L/Make-your-own-Database/issues">GitHub</a> with the chapter, the message and your version of Python.</p>
+
+</div>
+</article>
+<nav class="pager measure" aria-label="Before and next"><a href="limits.html"><small>&larr; Before</small>What it cannot do</a><a href="glossary.html"><small>Next &rarr;</small>Words</a></nav>
+<footer class="footer">
+<span>An independent guide, not connected to the PostgreSQL project. For learning, not for real data.</span>
+<span><a href="https://github.com/JeyaVardhan-L/Make-your-own-Database/blob/main/LICENSE">MIT license</a> · <a href="https://github.com/JeyaVardhan-L/Make-your-own-Database/issues">Report a mistake</a></span>
+</footer>
+</main>
+<script src="assets/site.js" defer></script>
+<script src="assets/figures.js" defer></script>
+</body>
+</html>

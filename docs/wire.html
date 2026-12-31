@@ -1,0 +1,478 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>1. Talk to psql · Build a database</title>
+<meta name="description" content="Open a door that PostgreSQL’s own client can walk through, and answer its first question.">
+<link rel="canonical" href="https://jeyavardhan-l.github.io/Make-your-own-Database/wire.html">
+<meta property="og:title" content="1. Talk to psql · Build a database">
+<meta property="og:description" content="Open a door that PostgreSQL’s own client can walk through, and answer its first question.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://jeyavardhan-l.github.io/Make-your-own-Database/wire.html">
+<link rel="icon" href="assets/icon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&amp;family=Source+Serif+4:ital,opsz,wght@0,8..60,400;0,8..60,500;0,8..60,600;1,8..60,400&amp;display=swap">
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to the text</a>
+<header class="topbar">
+<a class="brand" href="index.html">Build a database <span>/ field guide</span></a>
+<nav class="nav" aria-label="Main"><a href="index.html">Guide</a><a href="start.html">Start</a><a href="https://github.com/JeyaVardhan-L/Make-your-own-Database">GitHub</a></nav>
+</header>
+<main class="page" id="main">
+<div class="backbar"><a class="backlink" href="index.html#contents">&larr; Contents</a></div>
+<div class="divider">01 &middot; Talk to psql</div>
+<article>
+<header class="chapter-head"><span class="num">CHAPTER 01</span><h1>Talk to psql</h1><p class="lede">Open a door that PostgreSQL’s own client can walk through, and answer its first question.</p></header>
+<div class="prose">
+<details class="jump"><summary>On this page</summary><ol><li><a href="#borrow-a-language">Borrow a language</a></li><li><a href="#every-message-says-how-long-it-is">Every message says how long it is</a></li><li><a href="#step-1-errors-with-a-code">Step 1: errors with a code</a></li><li><a href="#step-2-read-a-message">Step 2: read a message</a></li><li><a href="#step-3-write-a-message">Step 3: write a message</a></li><li><a href="#step-4-send-a-table">Step 4: send a table</a></li><li><a href="#step-5-a-database-that-knows-one-answer">Step 5: a database that knows one answer</a></li><li><a href="#step-6-one-client">Step 6: one client</a></li><li><a href="#step-7-the-question-loop">Step 7: the question loop</a></li><li><a href="#step-8-many-clients">Step 8: many clients</a></li><li><a href="#see-it-work">See it work</a></li><li><a href="#common-traps">Common traps</a></li><li><a href="#how-postgresql-does-it">How PostgreSQL does it</a></li><li><a href="#say-it-out-loud">Say it out loud</a></li><li><a href="#test-yourself">Test yourself</a></li></ol></details>
+<p>Meet Nightowl, a small shop that sells concert tickets. Its orders live in a text file on one laptop. This morning the owner asked how many tickets were sold last night. The answer took an hour, because only one person knows the script that reads the file.</p>
+<p>Nightowl needs a <em>database</em>: a program that keeps the data and answers questions about it, for anybody who asks. In seventeen chapters you will write one. It starts here with a program that can answer a single question.</p>
+<h2 id="borrow-a-language">Borrow a language</h2>
+<p>Somebody has to ask the questions. You could write your own client program for that, and then everyone at Nightowl would have to learn it.</p>
+<p>There is a better way. PostgreSQL is a well known database, and it comes with a client called <code>psql</code>. You type a question, <code>psql</code> sends it to the database and prints the answer as a table. If your program answers in the way PostgreSQL does, <code>psql</code> will not notice the difference.</p>
+<p>So you need to know what the two say to each other. That set of rules is called the <em>wire protocol</em>. It is public, and PostgreSQL’s manual describes every byte.</p>
+<p>Some words before you look at it. The program that waits for questions is the <em>server</em>. The program that asks is the <em>client</em>. A TCP <em>connection</em> joins them. It works like a pipe: bytes that go in at one end come out at the other end, in the same order.</p>
+<figure class="fig" id="talk"><span class="fig-label">FIG_001</span><div class="fig-body" data-fig="talk"><noscript>This figure needs JavaScript.</noscript></div><figcaption><b>The first conversation</b> Press Next to follow the messages between <code>psql</code> and the server. The boxes at the bottom show what each message is made of.</figcaption></figure>
+<p>It takes a few polite sentences to get to the question:</p>
+<ol><li><code>psql</code> asks whether the connection can be encrypted. Your server says no, with the single letter <code>N</code>.</li><li><code>psql</code> says who it is and which database it wants. This is the <em>startup message</em>.</li><li>The server says “come in”, tells <code>psql</code> a few facts about itself, and says that it is ready.</li><li>From now on <code>psql</code> sends a query, the server answers it and says “ready” again. This repeats until <code>psql</code> says goodbye.</li></ol>
+<h2 id="every-message-says-how-long-it-is">Every message says how long it is</h2>
+<p>The pipe has one surprise. It keeps the order of your bytes, and it does not keep your messages apart. If <code>psql</code> sends 15 bytes, your program may receive 15, or 3 now and 12 a little later.</p>
+<p>So how do you know when a message is complete? The protocol solves this by announcing the length first. After the greeting, every message has the same three parts:</p>
+<div class="table"><table><thead><tr><th scope="col">Part</th><th scope="col">Size</th><th scope="col">What it is</th></tr></thead><tbody><tr><td>Type</td><td>1 byte</td><td>A letter. <code>Q</code> is a query</td></tr><tr><td>Length</td><td>4 bytes</td><td>How many bytes follow, counting these 4</td></tr><tr><td>Body</td><td>the rest</td><td>What the message says</td></tr></tbody></table></div>
+<figure class="fig" id="frame"><span class="fig-label">FIG_002</span><div class="fig-body" data-fig="frame"><noscript>This figure needs JavaScript.</noscript></div><figcaption><b>Is the message complete?</b> Type a query. Then drag the slider to let its bytes arrive one by one, and watch what the server can know at each point.</figcaption></figure>
+<p>The length counts its own 4 bytes, but not the letter in front. It is easy to be off by four here, and everything after that turns to nonsense.</p>
+<p>The startup message is the one exception. It has no letter in front. PostgreSQL’s manual only says that this has historical reasons.</p>
+<h2 id="step-1-errors-with-a-code"><span class="step">Step 1</span>Errors with a code</h2>
+<p>Work in the <code>workspace</code> folder, and make the first file. Things will go wrong for two different reasons, and it helps to give each its own name.</p>
+<div class="excerpt"><header><span><b>errors.py</b> <span class="do">New file</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="errors.py: New file"><code data-code><span class="tk-s">"""The two ways in which things go wrong."""</span>
+
+
+<span class="tk-k">class</span> DatabaseError(Exception):
+    <span class="tk-s">"""Something to tell the client. The code is one that PostgreSQL uses."""</span>
+
+    <span class="tk-k">def</span> __init__(self, code, message):
+        super().__init__(message)
+        self.code = code
+
+
+<span class="tk-k">class</span> Disconnected(Exception):
+    <span class="tk-s">"""The client has gone. There is nobody left to tell."""</span>
+</code></pre></div>
+<p>PostgreSQL gives every error a code of five characters. <code>42601</code> means “syntax error”, for example. Programs look at the code, and people read the text.</p>
+<h2 id="step-2-read-a-message"><span class="step">Step 2</span>Read a message</h2>
+<p>Python can wrap a connection so that it reads like a file. Then <code>stream.read(5)</code> waits until all five bytes are there. It returns fewer only when the client has closed the connection.</p>
+<div class="excerpt"><header><span><b>wire.py</b> <span class="do">New file</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="wire.py: New file"><code data-code><span class="tk-s">"""The PostgreSQL wire protocol, version 3.0: messages as bytes."""</span>
+<span class="tk-k">import</span> struct
+
+<span class="tk-k">from</span> errors <span class="tk-k">import</span> DatabaseError, Disconnected
+
+BIGGEST = 64 * 1024 * 1024         <span class="tk-c"># bytes in one message</span>
+
+<span class="tk-c"># These take the place of a version number in the first message.</span>
+CANCEL_REQUEST = 80877102
+SSL_REQUEST = 80877103
+GSS_REQUEST = 80877104
+
+
+<span class="tk-k">def</span> read_exactly(stream, count):
+    data = stream.read(count)
+    <span class="tk-k">if</span> len(data) &lt; count:
+        <span class="tk-k">raise</span> Disconnected
+    <span class="tk-k">return</span> data
+
+
+<span class="tk-k">def</span> read_body(stream, smallest, biggest):
+    <span class="tk-s">"""A length, and then as many bytes as it promises."""</span>
+    size, = struct.unpack(<span class="tk-s">"!i"</span>, read_exactly(stream, 4))
+    <span class="tk-k">if</span> <span class="tk-k">not</span> smallest &lt;= size &lt;= biggest:
+        <span class="tk-k">raise</span> DatabaseError(<span class="tk-s">"08P01"</span>, <span class="tk-s">"invalid message length"</span>)
+    <span class="tk-k">return</span> read_exactly(stream, size - 4)
+
+
+<span class="tk-k">def</span> read_startup(stream):
+    <span class="tk-s">"""The first message: a version number, then names and values."""</span>
+    body = read_body(stream, 8, 10_000)
+    version, = struct.unpack(<span class="tk-s">"!i"</span>, body[:4])
+    words = body[4:].decode(<span class="tk-s">"utf-8"</span>, <span class="tk-s">"replace"</span>).split(<span class="tk-s">"\0"</span>)
+    <span class="tk-k">return</span> version, dict(zip(words[::2], words[1::2]))
+
+
+<span class="tk-k">def</span> read_message(stream):
+    <span class="tk-s">"""Any later message: its letter and its body."""</span>
+    kind = read_exactly(stream, 1)
+    <span class="tk-k">return</span> kind, read_body(stream, 4, BIGGEST)
+</code></pre></div>
+<p><code>struct</code> turns bytes into numbers and back. In <code>"!i"</code>, the <code>i</code> stands for a whole number of 4 bytes. The <code>!</code> says that the big end comes first, which is how numbers travel through networks. So the four bytes <code>0 0 0 14</code> are the number 14.</p>
+<p>Look at the check in <code>read_body</code>. Without it, a broken client could announce two billion bytes, and your server would sit there and wait for them.</p>
+<p>The names and values in the startup message are separated by zero bytes. <code>split</code> gives one long list of words. The last line takes every second word as a name and the words after them as values.</p>
+<h2 id="step-3-write-a-message"><span class="step">Step 3</span>Write a message</h2>
+<p>Going the other way is easier. One function puts the letter and the length in front of a body, and all the others use it.</p>
+<div class="excerpt"><header><span><b>wire.py</b> <span class="do">Add to the end</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="wire.py: Add to the end"><code data-code><span class="tk-k">def</span> message(kind, body=<span class="tk-s">b""</span>):
+    <span class="tk-k">return</span> kind + struct.pack(<span class="tk-s">"!i"</span>, len(body) + 4) + body
+
+
+<span class="tk-k">def</span> text(value):
+    <span class="tk-s">"""Text ends with a zero byte."""</span>
+    <span class="tk-k">return</span> value.encode() + <span class="tk-s">b"\0"</span>
+
+
+<span class="tk-k">def</span> welcome():
+    <span class="tk-k">return</span> message(<span class="tk-s">b"R"</span>, struct.pack(<span class="tk-s">"!i"</span>, 0))
+
+
+<span class="tk-k">def</span> setting(name, value):
+    <span class="tk-k">return</span> message(<span class="tk-s">b"S"</span>, text(name) + text(value))
+
+
+<span class="tk-k">def</span> ready():
+    <span class="tk-k">return</span> message(<span class="tk-s">b"Z"</span>, <span class="tk-s">b"I"</span>)     <span class="tk-c"># I for idle</span>
+
+
+<span class="tk-k">def</span> error(problem, severity=<span class="tk-s">"ERROR"</span>):
+    fields = [(<span class="tk-s">"S"</span>, severity), (<span class="tk-s">"V"</span>, severity),
+              (<span class="tk-s">"C"</span>, problem.code), (<span class="tk-s">"M"</span>, str(problem))]
+    body = <span class="tk-s">b""</span>.join(name.encode() + text(value) <span class="tk-k">for</span> name, value <span class="tk-k">in</span> fields)
+    <span class="tk-k">return</span> message(<span class="tk-s">b"E"</span>, body + <span class="tk-s">b"\0"</span>)
+</code></pre></div>
+<p>An error has several fields. Each one starts with a letter: <code>C</code> for the code and <code>M</code> for the text a person reads. A zero byte ends the list.</p>
+<h2 id="step-4-send-a-table"><span class="step">Step 4</span>Send a table</h2>
+<p>An answer to a query is a small table, even if it holds just one number. It takes three kinds of message to send it:</p>
+<div class="table"><table><thead><tr><th scope="col">Letter</th><th scope="col">Name</th><th scope="col">What it says</th></tr></thead><tbody><tr><td><code>T</code></td><td>Row description</td><td>The name and type of each column</td></tr><tr><td><code>D</code></td><td>Data row</td><td>The values of one row. There is one <code>D</code> for every row</td></tr><tr><td><code>C</code></td><td>Command complete</td><td>The table is finished, and it had this many rows</td></tr></tbody></table></div>
+<figure class="fig" id="answer"><span class="fig-label">FIG_003</span><div class="fig-body" data-fig="answer"><noscript>This figure needs JavaScript.</noscript></div><figcaption><b>An answer, taken apart</b> Choose a value and see the messages that carry it. Compare an empty text with NULL.</figcaption></figure>
+<p><em>NULL</em> is how databases say “there is no value here”. It is different from an empty text, so it needs its own sign. A length of -1 says “NULL”, and no bytes follow.</p>
+<div class="excerpt"><header><span><b>wire.py</b> <span class="do">Add to the end</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="wire.py: Add to the end"><code data-code><span class="tk-k">def</span> row_description(columns):
+    body = struct.pack(<span class="tk-s">"!h"</span>, len(columns))
+    <span class="tk-k">for</span> name, type_ <span class="tk-k">in</span> columns:
+        body += text(name) + struct.pack(
+            <span class="tk-s">"!ihihih"</span>, 0, 0, type_.number, type_.size, -1, 0)
+    <span class="tk-k">return</span> message(<span class="tk-s">b"T"</span>, body)
+
+
+<span class="tk-k">def</span> data_row(values):
+    <span class="tk-s">"""Values arrive as text. None stands for NULL."""</span>
+    body = struct.pack(<span class="tk-s">"!h"</span>, len(values))
+    <span class="tk-k">for</span> value <span class="tk-k">in</span> values:
+        <span class="tk-k">if</span> value <span class="tk-k">is</span> <span class="tk-k">None</span>:
+            body += struct.pack(<span class="tk-s">"!i"</span>, -1)
+        <span class="tk-k">else</span>:
+            data = value.encode()
+            body += struct.pack(<span class="tk-s">"!i"</span>, len(data)) + data
+    <span class="tk-k">return</span> message(<span class="tk-s">b"D"</span>, body)
+
+
+<span class="tk-k">def</span> complete(tag):
+    <span class="tk-k">return</span> message(<span class="tk-s">b"C"</span>, text(tag))
+
+
+<span class="tk-k">def</span> empty_query():
+    <span class="tk-k">return</span> message(<span class="tk-s">b"I"</span>)
+</code></pre></div>
+<p>The six numbers after a column’s name matter less than they seem to. You need two of them: the number of the type, and its size in bytes. The others say which stored table the column comes from. Your server has no tables yet, so they stay 0.</p>
+<p>Now test it. Save this as <code>try.py</code> in <code>workspace</code> and run it with <code>python try.py</code>. If it prints nothing, everything is right.</p>
+<div class="excerpt"><header><span><b>try.py</b> <span class="do">Try it</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="try.py: Try it"><code data-code><span class="tk-k">import</span> io
+
+<span class="tk-k">from</span> errors <span class="tk-k">import</span> Disconnected
+<span class="tk-k">from</span> wire <span class="tk-k">import</span> message, read_message
+
+whole = message(<span class="tk-s">b"Q"</span>, <span class="tk-s">b"SELECT 1;\0"</span>)
+<span class="tk-k">assert</span> whole == <span class="tk-s">b"Q\0\0\0\x0eSELECT 1;\0"</span>
+<span class="tk-k">assert</span> read_message(io.BytesIO(whole)) == (<span class="tk-s">b"Q"</span>, <span class="tk-s">b"SELECT 1;\0"</span>)
+
+<span class="tk-k">for</span> cut <span class="tk-k">in</span> range(len(whole)):
+    <span class="tk-k">try</span>:
+        read_message(io.BytesIO(whole[:cut]))
+    <span class="tk-k">except</span> Disconnected:
+        <span class="tk-k">continue</span>
+    <span class="tk-k">raise</span> AssertionError(<span class="tk-s">f"</span>{cut}<span class="tk-s"> bytes should not be enough</span><span class="tk-s">"</span>)
+</code></pre></div>
+<p><code>io.BytesIO</code> is a pretend connection that holds bytes you chose. The loop cuts the message at every possible place, and no piece may pass for a whole one.</p>
+<h2 id="step-5-a-database-that-knows-one-answer"><span class="step">Step 5</span>A database that knows one answer</h2>
+<p>Keep the server and the database apart. The server knows about connections and bytes. The database gets a text and gives back results. It does not know who is asking, and it never sees a byte of the protocol.</p>
+<div class="excerpt"><header><span><b>values.py</b> <span class="do">New file</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="values.py: New file"><code data-code><span class="tk-s">"""The types a column can have."""</span>
+<span class="tk-k">from</span> typing <span class="tk-k">import</span> NamedTuple
+
+
+<span class="tk-k">class</span> Type(NamedTuple):
+    name: str
+    number: int                    <span class="tk-c"># how PostgreSQL's clients know the type</span>
+    size: int                      <span class="tk-c"># in bytes, or -1 if it varies</span>
+
+
+INTEGER = Type(<span class="tk-s">"integer"</span>, 23, 4)
+</code></pre></div>
+<p>Why 23? PostgreSQL gives every type a number, and its clients know the common ones by heart. If you say 23, <code>psql</code> treats the value as a whole number and lines it up on the right.</p>
+<div class="excerpt"><header><span><b>database.py</b> <span class="do">New file</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="database.py: New file"><code data-code><span class="tk-s">"""The database: a query goes in, results come out."""</span>
+<span class="tk-k">import</span> re
+<span class="tk-k">from</span> typing <span class="tk-k">import</span> NamedTuple
+
+<span class="tk-k">from</span> errors <span class="tk-k">import</span> DatabaseError
+<span class="tk-k">from</span> values <span class="tk-k">import</span> INTEGER
+
+
+<span class="tk-k">class</span> Result(NamedTuple):
+    tag: str                       <span class="tk-c"># what was done, such as SELECT 1</span>
+    columns: list = ()             <span class="tk-c"># pairs of a name and a type</span>
+    rows: list = ()                <span class="tk-c"># each row is a list of values</span>
+
+
+<span class="tk-k">class</span> Database:
+    <span class="tk-k">def</span> run(self, sql):
+        <span class="tk-s">"""Give one result for every statement in `sql`."""</span>
+        <span class="tk-k">if</span> <span class="tk-k">not</span> sql.strip(<span class="tk-s">" \n\r\t;"</span>):
+            <span class="tk-k">return</span>                 <span class="tk-c"># nothing was asked</span>
+        found = re.fullmatch(<span class="tk-s">r"\s*select\s+(-?\d{1,9})\s*;?\s*"</span>, sql, re.I)
+        <span class="tk-k">if</span> <span class="tk-k">not</span> found:
+            <span class="tk-k">raise</span> DatabaseError(
+                <span class="tk-s">"42601"</span>, <span class="tk-s">"I only understand SELECT and a number so far"</span>)
+        number = int(found[1])
+        <span class="tk-k">yield</span> Result(<span class="tk-s">"SELECT 1"</span>, [(<span class="tk-s">"?column?"</span>, INTEGER)], [[number]])
+</code></pre></div>
+<p>Two things look strange here. The tag <code>SELECT 1</code> does not repeat the question. It says that a SELECT returned one row. <code>SELECT 42</code> has the same tag. And <code>?column?</code> is the name PostgreSQL gives to a column when you did not choose one.</p>
+<p>The regular expression is a stand-in. In chapter 4 a real parser takes its place, and the server will not notice.</p>
+<h2 id="step-6-one-client"><span class="step">Step 6</span>One client</h2>
+<p>Each client gets a <code>Connection</code> object that looks after it from hello to goodbye. Start with the greeting.</p>
+<div class="excerpt"><header><span><b>server.py</b> <span class="do">New file</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="server.py: New file"><code data-code><span class="tk-s">"""The server: looks after connections and leaves queries to the database."""</span>
+<span class="tk-k">import</span> socket
+<span class="tk-k">import</span> threading
+<span class="tk-k">import</span> traceback
+
+<span class="tk-k">import</span> wire
+<span class="tk-k">from</span> errors <span class="tk-k">import</span> DatabaseError, Disconnected
+
+SETTINGS = {
+    <span class="tk-s">"server_version"</span>: <span class="tk-s">"14.0"</span>,
+    <span class="tk-s">"server_encoding"</span>: <span class="tk-s">"UTF8"</span>,
+    <span class="tk-s">"client_encoding"</span>: <span class="tk-s">"UTF8"</span>,
+    <span class="tk-s">"standard_conforming_strings"</span>: <span class="tk-s">"on"</span>,
+    <span class="tk-s">"DateStyle"</span>: <span class="tk-s">"ISO, MDY"</span>,
+}
+
+
+<span class="tk-k">class</span> Connection:
+    <span class="tk-s">"""One client, from hello to goodbye."""</span>
+
+    <span class="tk-k">def</span> __init__(self, sock, database):
+        self.sock = sock
+        self.stream = sock.makefile(<span class="tk-s">"rb"</span>)
+        self.database = database
+        self.waiting = bytearray()     <span class="tk-c"># bytes not sent yet</span>
+
+    <span class="tk-k">def</span> send(self, data):
+        self.waiting += data
+        <span class="tk-k">if</span> len(self.waiting) &gt; 65536:
+            self.flush()
+
+    <span class="tk-k">def</span> flush(self):
+        self.sock.sendall(self.waiting)
+        self.waiting.clear()
+
+    <span class="tk-k">def</span> run(self):
+        <span class="tk-k">with</span> self.sock, self.stream:
+            <span class="tk-k">try</span>:
+                self.talk()
+            <span class="tk-k">except</span> (Disconnected, OSError):
+                <span class="tk-k">pass</span>                   <span class="tk-c"># the client has gone</span>
+
+    <span class="tk-k">def</span> talk(self):
+        <span class="tk-k">try</span>:
+            <span class="tk-k">if</span> self.greet():
+                self.answer_queries()
+        <span class="tk-k">except</span> DatabaseError <span class="tk-k">as</span> problem:
+            self.send(wire.error(problem, <span class="tk-s">"FATAL"</span>))
+            self.flush()
+
+    <span class="tk-k">def</span> greet(self):
+        <span class="tk-s">"""Agree on how to talk. False if the client wants no answers."""</span>
+        version, options = wire.read_startup(self.stream)
+        <span class="tk-k">while</span> version <span class="tk-k">in</span> (wire.SSL_REQUEST, wire.GSS_REQUEST):
+            self.sock.sendall(<span class="tk-s">b"N"</span>)    <span class="tk-c"># no encryption here</span>
+            version, options = wire.read_startup(self.stream)
+        <span class="tk-k">if</span> version == wire.CANCEL_REQUEST:
+            <span class="tk-k">return</span> <span class="tk-k">False</span>
+        major, minor = version &gt;&gt; 16, version &amp; 0xFFFF
+        <span class="tk-k">if</span> major != 3:
+            <span class="tk-k">raise</span> DatabaseError(
+                <span class="tk-s">"0A000"</span>, <span class="tk-s">f"</span><span class="tk-s">unsupported protocol version </span>{major}<span class="tk-s">.</span>{minor}<span class="tk-s">"</span>)
+        extras = [name <span class="tk-k">for</span> name <span class="tk-k">in</span> options <span class="tk-k">if</span> name.startswith(<span class="tk-s">"_pq_."</span>)]
+        <span class="tk-k">if</span> minor &gt; 0 <span class="tk-k">or</span> extras:
+            self.send(wire.oldest_version(extras))
+        self.send(wire.welcome())
+        <span class="tk-k">for</span> name, value <span class="tk-k">in</span> SETTINGS.items():
+            self.send(wire.setting(name, value))
+        <span class="tk-k">return</span> <span class="tk-k">True</span>
+</code></pre></div>
+<p>Why collect bytes in <code>waiting</code> and not send them at once? A result with a thousand rows would turn into a thousand tiny deliveries. It is much faster to send them together.</p>
+<p><code>psql</code> asks for encryption twice, because there are two kinds: SSL and GSSAPI. Say <code>N</code> to each. Encryption matters a lot when bytes leave your computer. This server only listens to your own machine, so they never do.</p>
+<p>The version number holds two numbers in one. The upper half is 3 and the lower half is 0. Newer clients may ask for 3.2. Then the server answers “I only speak 3.0”, and the client decides whether that is good enough:</p>
+<div class="excerpt"><header><span><b>wire.py</b> <span class="do">Add to the end</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="wire.py: Add to the end"><code data-code><span class="tk-k">def</span> oldest_version(extras):
+    <span class="tk-s">"""We speak 3.0 only, and we know none of these extras."""</span>
+    body = struct.pack(<span class="tk-s">"!ii"</span>, 3 &lt;&lt; 16, len(extras))
+    <span class="tk-k">return</span> message(<span class="tk-s">b"v"</span>, body + <span class="tk-s">b""</span>.join(text(name) <span class="tk-k">for</span> name <span class="tk-k">in</span> extras))
+</code></pre></div>
+<h2 id="step-7-the-question-loop"><span class="step">Step 7</span>The question loop</h2>
+<p>Now the heart of the server. Say “ready”, wait for a message, answer it, and start over.</p>
+<div class="excerpt"><header><span><b>server.py</b> <span class="do">Add to the class Connection</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="server.py: Add to the class Connection"><span class="ctx">class Connection:
+    ...
+</span><code data-code>    <span class="tk-k">def</span> answer_queries(self):
+        <span class="tk-k">while</span> <span class="tk-k">True</span>:
+            self.send(wire.ready())
+            self.flush()
+            kind, body = wire.read_message(self.stream)
+            <span class="tk-k">if</span> kind == <span class="tk-s">b"X"</span>:           <span class="tk-c"># goodbye</span>
+                <span class="tk-k">return</span>
+            <span class="tk-k">if</span> kind == <span class="tk-s">b"Q"</span>:
+                self.query(body)
+            <span class="tk-k">elif</span> kind <span class="tk-k">in</span> <span class="tk-s">b"PBDECH"</span>:
+                self.refuse()
+            <span class="tk-k">elif</span> kind != <span class="tk-s">b"S"</span>:
+                <span class="tk-k">raise</span> DatabaseError(<span class="tk-s">"08P01"</span>, <span class="tk-s">"unknown message type"</span>)
+
+    <span class="tk-k">def</span> query(self, body):
+        <span class="tk-k">try</span>:
+            answered = <span class="tk-k">False</span>
+            <span class="tk-k">for</span> result <span class="tk-k">in</span> self.database.run(self.decode(body)):
+                self.send_result(result)
+                answered = <span class="tk-k">True</span>
+            <span class="tk-k">if</span> <span class="tk-k">not</span> answered:
+                self.send(wire.empty_query())
+        <span class="tk-k">except</span> DatabaseError <span class="tk-k">as</span> problem:
+            self.send(wire.error(problem))
+        <span class="tk-k">except</span> Exception:              <span class="tk-c"># a mistake in our own code</span>
+            traceback.print_exc()
+            problem = DatabaseError(<span class="tk-s">"XX000"</span>, <span class="tk-s">"internal error"</span>)
+            self.send(wire.error(problem))
+
+    <span class="tk-k">def</span> decode(self, body):
+        <span class="tk-k">try</span>:
+            <span class="tk-k">return</span> body.partition(<span class="tk-s">b"\0"</span>)[0].decode()
+        <span class="tk-k">except</span> UnicodeDecodeError:
+            <span class="tk-k">raise</span> DatabaseError(<span class="tk-s">"22021"</span>, <span class="tk-s">"this is not valid UTF-8"</span>) <span class="tk-k">from</span> <span class="tk-k">None</span>
+
+    <span class="tk-k">def</span> send_result(self, result):
+        <span class="tk-k">if</span> result.columns:
+            self.send(wire.row_description(result.columns))
+            <span class="tk-k">for</span> row <span class="tk-k">in</span> result.rows:
+                self.send(wire.data_row(
+                    [<span class="tk-k">None</span> <span class="tk-k">if</span> v <span class="tk-k">is</span> <span class="tk-k">None</span> <span class="tk-k">else</span> str(v) <span class="tk-k">for</span> v <span class="tk-k">in</span> row]))
+        self.send(wire.complete(result.tag))
+</code></pre></div>
+<p>An error does not end the connection. The server reports it, says “ready” again, and the client may ask something else. Even a mistake in your own code costs only one query. The details go to your terminal, where you can read them, and the client sees “internal error”.</p>
+<p>There is a second way to send queries, in several small messages. Many programs use it, and this guide leaves it out. A polite server still has to say so, and then it must skip the rest of what the client sent. The letter <code>S</code> marks the end of that.</p>
+<div class="excerpt"><header><span><b>server.py</b> <span class="do">Add to the class Connection</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="server.py: Add to the class Connection"><span class="ctx">class Connection:
+    ...
+</span><code data-code>    <span class="tk-k">def</span> refuse(self):
+        <span class="tk-s">"""Queries in several parts. We say no and skip to the end."""</span>
+        problem = DatabaseError(
+            <span class="tk-s">"0A000"</span>, <span class="tk-s">"this server only supports simple queries"</span>)
+        self.send(wire.error(problem))
+        self.flush()
+        <span class="tk-k">while</span> wire.read_message(self.stream)[0] != <span class="tk-s">b"S"</span>:
+            <span class="tk-k">pass</span>
+</code></pre></div>
+<h2 id="step-8-many-clients"><span class="step">Step 8</span>Many clients</h2>
+<p>While <code>read</code> waits for one client, that part of the program can do nothing else. Suppose Ana opens <code>psql</code> and goes to lunch. Should Bo have to wait until Ana is back?</p>
+<figure class="fig" id="lunch"><span class="fig-label">FIG_004</span><div class="fig-body" data-fig="lunch"><noscript>This figure needs JavaScript.</noscript></div><figcaption><b>Ana goes to lunch</b> First let one thread serve everybody and see who gets stuck. Then give each client a thread of its own.</figcaption></figure>
+<p>A <em>thread</em> is a second worker inside the same program. The main thread only opens the door. It hands every new client to a fresh thread and goes back to the door.</p>
+<div class="excerpt"><header><span><b>server.py</b> <span class="do">Add to the end</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="server.py: Add to the end"><code data-code><span class="tk-k">def</span> serve(database, port):
+    <span class="tk-s">"""Open the door, and give each client a thread."""</span>
+    <span class="tk-k">with</span> socket.create_server((<span class="tk-s">"127.0.0.1"</span>, port)) <span class="tk-k">as</span> door:
+        door.settimeout(0.5)           <span class="tk-c"># so that Ctrl+C gets a turn</span>
+        print(<span class="tk-s">f"</span><span class="tk-s">Ready on port </span>{port}<span class="tk-s">"</span>, flush=<span class="tk-k">True</span>)
+        <span class="tk-k">while</span> <span class="tk-k">True</span>:
+            <span class="tk-k">try</span>:
+                sock, _ = door.accept()
+            <span class="tk-k">except</span> TimeoutError:
+                <span class="tk-k">continue</span>
+            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            connection = Connection(sock, database)
+            threading.Thread(target=connection.run, daemon=<span class="tk-k">True</span>).start()
+</code></pre></div>
+<p><code>127.0.0.1</code> is the address of your own computer. Nobody else on the network can reach the server. Keep it that way: it has no passwords until chapter 16.</p>
+<p><code>TCP_NODELAY</code> tells the system to send small messages at once. Otherwise it may hold them back for a moment, hoping for more. <code>daemon=True</code> means that a thread does not keep the program alive when you stop it.</p>
+<p>Last, replace everything in <code>main.py</code>:</p>
+<div class="excerpt"><header><span><b>main.py</b> <span class="do">Replace the whole file</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="main.py: Replace the whole file"><code data-code><span class="tk-s">"""Starts the database: python main.py --port 5433"""</span>
+<span class="tk-k">import</span> argparse
+
+<span class="tk-k">from</span> database <span class="tk-k">import</span> Database
+<span class="tk-k">from</span> server <span class="tk-k">import</span> serve
+
+
+<span class="tk-k">def</span> add_options(parser):
+    parser.add_argument(<span class="tk-s">"--port"</span>, type=int, default=5433)
+    parser.add_argument(<span class="tk-s">"--dir"</span>, default=<span class="tk-s">"data"</span>,
+                        help=<span class="tk-s">"the folder that holds the data"</span>)
+
+
+<span class="tk-k">if</span> __name__ == <span class="tk-s">"__main__"</span>:
+    parser = argparse.ArgumentParser()
+    add_options(parser)
+    options = parser.parse_args()
+    <span class="tk-k">try</span>:
+        serve(Database(), options.port)
+    <span class="tk-k">except</span> KeyboardInterrupt:
+        <span class="tk-k">pass</span>
+</code></pre></div>
+<p>PostgreSQL uses port 5432. Yours uses 5433, so both can run on the same computer.</p>
+<h2 id="see-it-work">See it work</h2>
+<p>Start your server in one terminal, from the course folder:</p>
+<div class="excerpt is-plain"><pre tabindex="0" role="region" aria-label="Terminal"><code data-code>python workspace/main.py
+</code></pre></div>
+<p>It prints <code>Ready on port 5433</code> and waits. Open a second terminal and start <code>psql</code>:</p>
+<div class="excerpt is-plain"><pre tabindex="0" role="region" aria-label="Terminal"><code data-code>psql -h 127.0.0.1 -p 5433 -U nightowl
+</code></pre></div>
+<p>Then ask:</p>
+<div class="excerpt is-plain"><pre tabindex="0" role="region" aria-label="Terminal"><code data-code>nightowl=&gt; SELECT 1;
+ ?column? 
+----------
+        1
+(1 row)
+
+nightowl=&gt; SELECT tickets;
+ERROR:  I only understand SELECT and a number so far
+</code></pre></div>
+<p>That is PostgreSQL’s own client, and it believes it is talking to PostgreSQL. Leave with <code>\q</code>.</p>
+<p>If you do not have <code>psql</code>, use the small client that comes with the course. It speaks the same protocol:</p>
+<div class="excerpt is-plain"><pre tabindex="0" role="region" aria-label="Terminal"><code data-code>python talk.py
+</code></pre></div>
+<p>Now let the checker try the difficult cases, such as messages that arrive one byte at a time:</p>
+<div class="excerpt is-plain"><pre tabindex="0" role="region" aria-label="Terminal"><code data-code>python check.py 1
+</code></pre></div>
+<p>It ends with <code>All passed.</code></p>
+<h2 id="common-traps">Common traps</h2>
+<div class="trap"><p><strong>Off by four.</strong> The length counts itself but not the letter. If <code>psql</code> hangs after connecting, look at <code>len(body) + 4</code> in <code>message</code> first. A length that is too big makes <code>psql</code> wait for bytes that never come.</p></div>
+<div class="trap"><p><strong>Forgetting “ready”.</strong> After every answer, including an error, the client waits for <code>Z</code>. Without it <code>psql</code> shows no prompt and seems frozen. Here one line at the top of the loop takes care of it.</p></div>
+<div class="trap"><p><strong>Reading from the socket directly.</strong> <code>sock.recv(5)</code> may return two bytes, and that is no error. It works on your desk and fails on a busy network. <code>stream.read(5)</code> waits for all five.</p></div>
+<h2 id="how-postgresql-does-it">How PostgreSQL does it</h2>
+<ul><li><strong>A process for each client.</strong> PostgreSQL starts a separate process where you start a thread. Processes share less memory than threads do, so a mistake in one is less likely to spoil the work of another. The price is more memory for each connection, so busy sites put a program in between that shares a few connections among many clients.</li><li><strong>Encryption and passwords.</strong> PostgreSQL can answer the first question with <code>S</code> and go on encrypted. Yours always says <code>N</code>.</li><li><strong>Two ways to ask.</strong> The way you left out is called the <em>extended query protocol</em>. It sends the text of a query and its values apart from each other. Most database libraries can use it, and some always do. Those cannot talk to your server.</li><li><strong>Stopping a query.</strong> PostgreSQL gives each client a secret number, and Ctrl+C in <code>psql</code> sends it back over a second connection. Your server closes such a connection and does nothing.</li><li><strong>The version.</strong> Your server says it is version 14.0, because <code>psql</code> asks and expects a number. It is not a claim that it can do what version 14 can. <code>psql</code> commands that start with <code>\d</code> do not work, since they ask about system tables you do not have.</li></ul>
+<h2 id="say-it-out-loud">Say it out loud</h2>
+<div class="qa"><div class="row"><span class="lab">IN:</span><span class="q">A client sends one query. Why might the server need several reads to get it, and how does it know when it has everything?</span></div><div class="row"><span class="lab">OUT:</span><div class="a">TCP delivers a stream of bytes, and it has no idea where one message ends. A query can arrive in pieces, or together with the next one. So the protocol puts the length of each message in front of it. The server reads the letter and the length first, and then goes on reading until it has exactly that many bytes.</div></div></div>
+<h2 id="test-yourself">Test yourself</h2>
+<details><summary>The query is <code>SELECT 1;</code>. Which number is in the length field?</summary>
+<ol><li>The text has 9 bytes, the zero byte at the end makes it 10, and the length field counts its own 4. The letter <code>Q</code> is not counted.</li></ol>
+</details>
+<details><summary>How does the client tell an empty text from NULL?</summary>
+<p>By the length in the data row. An empty text has length 0. NULL has length -1.</p>
+</details>
+<details><summary>The query fails. Which two messages does the server send?</summary>
+<p><code>E</code> with the error, and then <code>Z</code> to say that it is ready for the next query. The connection stays open.</p>
+</details>
+<details><summary>Why does each client get its own thread?</summary>
+<p>Reading waits until bytes arrive. With a single thread, one quiet client would keep all the others waiting.</p>
+</details>
+<div class="done"><p>Does <code>python check.py 1</code> say that all passed? Then this chapter is done. Your progress stays in this browser.</p><button class="btn" type="button" data-finish="01_wire" hidden>Mark as done</button></div>
+</div>
+</article>
+<nav class="pager measure" aria-label="Before and next"><a href="start.html"><small>&larr; Before</small>Before you begin</a><a href="pages.html"><small>Next &rarr;</small>Rows in pages</a></nav>
+<footer class="footer">
+<span>An independent guide, not connected to the PostgreSQL project. For learning, not for real data.</span>
+<span><a href="https://github.com/JeyaVardhan-L/Make-your-own-Database/blob/main/LICENSE">MIT license</a> · <a href="https://github.com/JeyaVardhan-L/Make-your-own-Database/issues">Report a mistake</a></span>
+</footer>
+</main>
+<script src="assets/site.js" defer></script>
+<script src="assets/figures.js" defer></script>
+</body>
+</html>

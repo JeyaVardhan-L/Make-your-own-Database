@@ -1,0 +1,572 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>15. Words and meaning together · Build a database</title>
+<meta name="description" content="Find exact words with an index of your own, and merge its ranking with the one by meaning.">
+<link rel="canonical" href="https://jeyavardhan-l.github.io/Make-your-own-Database/words.html">
+<meta property="og:title" content="15. Words and meaning together · Build a database">
+<meta property="og:description" content="Find exact words with an index of your own, and merge its ranking with the one by meaning.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://jeyavardhan-l.github.io/Make-your-own-Database/words.html">
+<link rel="icon" href="assets/icon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&amp;family=Source+Serif+4:ital,opsz,wght@0,8..60,400;0,8..60,500;0,8..60,600;1,8..60,400&amp;display=swap">
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to the text</a>
+<header class="topbar">
+<a class="brand" href="index.html">Build a database <span>/ field guide</span></a>
+<nav class="nav" aria-label="Main"><a href="index.html">Guide</a><a href="start.html">Start</a><a href="https://github.com/JeyaVardhan-L/Make-your-own-Database">GitHub</a></nav>
+</header>
+<main class="page" id="main">
+<div class="backbar"><a class="backlink" href="index.html#contents">&larr; Contents</a></div>
+<div class="divider">15 &middot; Words and meaning together</div>
+<article>
+<header class="chapter-head"><span class="num">CHAPTER 15</span><h1>Words and meaning together</h1><p class="lede">Find exact words with an index of your own, and merge its ranking with the one by meaning.</p></header>
+<div class="prose">
+<details class="jump"><summary>On this page</summary><ol><li><a href="#which-words-count">Which words count?</a></li><li><a href="#step-1-turn-the-texts-around">Step 1: turn the texts around</a></li><li><a href="#step-2-the-index">Step 2: the index</a></li><li><a href="#step-3-a-sign-for-it">Step 3: a sign for it</a></li><li><a href="#step-4-the-best-rows-first">Step 4: the best rows first</a></li><li><a href="#step-5-merge-two-rankings">Step 5: merge two rankings</a></li><li><a href="#see-it-work">See it work</a></li><li><a href="#common-traps">Common traps</a></li><li><a href="#how-postgresql-does-it">How PostgreSQL does it</a></li><li><a href="#say-it-out-loud">Say it out loud</a></li><li><a href="#test-yourself">Test yourself</a></li></ol></details>
+<p>Somebody hears about a band called Rain Trio, and types exactly these two words into the search box. The band plays at Nightowl next month. The search shows other concerts, and Rain Trio is at place 49.</p>
+<p>It is easy to see what went wrong. The search by meaning looks for things that have to do with <em>rain</em> and with <em>trio</em>. The text of the event talks about piano, brushes on the drums and slow pieces. As a place on the map, “slow piano music” is somewhere else than “rain”.</p>
+<p>People who type a name do not want something similar. They want this one.</p>
+<h2 id="which-words-count">Which words count?</h2>
+<p>So search for the words. But <code>LIKE '%rain%'</code> also finds “train” and “brain”. And if many texts contain a word, it does not say which one comes first. Three thoughts lead to a good order:</p>
+<ul><li><strong>Rare words count more.</strong> “Trio” is in a few texts, and “the” is in nearly all of them. If a text contains the rare word, this says much more.</li><li><strong>More often is better, but only a little.</strong> A text with “piano” twice fits better than one with “piano” once. But the tenth time says almost nothing new.</li><li><strong>Short texts count more.</strong> One “piano” in five words means more than one “piano” in five hundred.</li></ul>
+<p>The formula that puts these three together is called <em>BM25</em>. It comes from the search research of the 1990s, and many search engines use it to this day. For each word of the question, a text gets</p>
+<div class="excerpt is-plain"><pre tabindex="0" role="region" aria-label="Terminal"><code data-code>rarity × often × 2.2 / (often + 1.2 × (0.25 + 0.75 × length / average length))
+</code></pre></div>
+<p>points, and the points of all words are added. “Often” says how many times the word is in this text. The numbers 1.2 and 0.75 are settings that work well in general.</p>
+<figure class="fig" id="points"><span class="fig-label">FIG_030</span><div class="fig-body" data-fig="points"><noscript>This figure needs JavaScript.</noscript></div><figcaption><b>Who gets how many points?</b> Change a text and watch its points.</figcaption></figure>
+<h2 id="step-1-turn-the-texts-around"><span class="step">Step 1</span>Turn the texts around</h2>
+<p>To answer quickly, you need to know for each word which texts contain it. A table is made the other way round: for each row, it knows the text. So turn it around, as in the index at the end of a book. That is why it is called an <em>inverted index</em>.</p>
+<p>You already have a structure that keeps things in order and finds them fast: the B+tree from chapter 6. Put in one entry for each word of each text:</p>
+<div class="excerpt is-plain"><pre tabindex="0" role="region" aria-label="Terminal"><code data-code>word | place of the row | how often | length of the text
+</code></pre></div>
+<p>All entries of one word are next to each other. To find “piano”, jump to the first entry that begins with “piano”, and read on until the next word begins.</p>
+<div class="excerpt"><header><span><b>words.py</b> <span class="do">New file</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="words.py: New file"><code data-code><span class="tk-s">"""BM25: an index from words to the rows that contain them."""</span>
+<span class="tk-k">import</span> math
+<span class="tk-k">import</span> re
+<span class="tk-k">import</span> struct
+<span class="tk-k">from</span> collections <span class="tk-k">import</span> Counter
+
+<span class="tk-k">from</span> btree <span class="tk-k">import</span> BTree
+<span class="tk-k">from</span> meaning <span class="tk-k">import</span> plain
+
+POSTING = struct.Struct(<span class="tk-s">"!IHHH"</span>)   <span class="tk-c"># the row, how often, length of its text</span>
+TOTAL = struct.Struct(<span class="tk-s">"!QQ"</span>)       <span class="tk-c"># number of texts, and of all words</span>
+LONGEST = 60                       <span class="tk-c"># letters of a word that count</span>
+MANY, LENGTH = 1.2, 0.75           <span class="tk-c"># the settings of BM25</span>
+
+
+<span class="tk-k">def</span> split(*texts):
+    <span class="tk-s">"""The words of some texts, without capital letters and accents."""</span>
+    text = <span class="tk-s">" "</span>.join([text <span class="tk-k">for</span> text <span class="tk-k">in</span> texts <span class="tk-k">if</span> text])
+    <span class="tk-k">return</span> [word[:LONGEST] <span class="tk-k">for</span> word <span class="tk-k">in</span> re.findall(<span class="tk-s">r"\w+"</span>, plain(text))]
+
+
+<span class="tk-k">def</span> rarity(count, texts):
+    <span class="tk-s">"""How much a word says that is in `count` of all texts."""</span>
+    <span class="tk-k">return</span> math.log(1 + (texts - count + 0.5) / (count + 0.5))
+
+
+<span class="tk-k">def</span> points(often, length, average):
+    <span class="tk-k">return</span> often * (MANY + 1) / (
+        often + MANY * (1 - LENGTH + LENGTH * length / average))
+</code></pre></div>
+<div class="excerpt"><header><span><b>try.py</b> <span class="do">Try it</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="try.py: Try it"><code data-code><span class="tk-k">from</span> words <span class="tk-k">import</span> points, rarity, split
+
+<span class="tk-k">assert</span> split(<span class="tk-s">"Été: a trio's 3rd RAIN"</span>, <span class="tk-k">None</span>) == [<span class="tk-s">"ete"</span>, <span class="tk-s">"a"</span>, <span class="tk-s">"trio"</span>, <span class="tk-s">"s"</span>,
+                                                 <span class="tk-s">"3rd"</span>, <span class="tk-s">"rain"</span>]
+<span class="tk-k">assert</span> rarity(2, 200) &gt; 3 * rarity(80, 200)        <span class="tk-c"># rare words count more</span>
+once, twice, ten = (points(n, 20, 20) <span class="tk-k">for</span> n <span class="tk-k">in</span> (1, 2, 10))
+<span class="tk-k">assert</span> once &lt; twice &lt; 2 * once <span class="tk-k">and</span> ten &lt; 2.2       <span class="tk-c"># but only a little</span>
+<span class="tk-k">assert</span> points(1, 5, 20) &gt; points(1, 50, 20)        <span class="tk-c"># short texts count more</span>
+</code></pre></div>
+<h2 id="step-2-the-index"><span class="step">Step 2</span>The index</h2>
+<p>For the formula, you also need the number of texts and their average length. One special entry at the very beginning of the tree keeps both totals. All words begin with the byte 1, and this entry begins with 0, so they never mix.</p>
+<div class="excerpt"><header><span><b>words.py</b> <span class="do">Add to the end</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="words.py: Add to the end"><code data-code><span class="tk-k">class</span> WordIndex:
+    method, names, types, unique = <span class="tk-s">"bm25"</span>, (), (), <span class="tk-k">False</span>
+
+    <span class="tk-k">def</span> __init__(self, number, details, table, file):
+        self.number, self.name, self.table = number, details[<span class="tk-s">"name"</span>], table
+        self.fields = details[<span class="tk-s">"columns"</span>]
+        all_names = [field.name <span class="tk-k">for</span> field <span class="tk-k">in</span> table.fields]
+        self.positions = [all_names.index(name) <span class="tk-k">for</span> name <span class="tk-k">in</span> self.fields]
+        self.tree = BTree(file)
+
+    <span class="tk-k">def</span> words(self, row):
+        <span class="tk-k">return</span> split(*[row[i] <span class="tk-k">for</span> i <span class="tk-k">in</span> self.positions])
+
+    <span class="tk-k">def</span> entries(self, row, place):
+        words = self.words(row)
+        length = min(len(words), 65535)
+        <span class="tk-k">return</span> [<span class="tk-s">b"\1"</span> + word.encode() + <span class="tk-s">b"\0"</span> + POSTING.pack(
+                    *place, min(often, 65535), length)
+                <span class="tk-k">for</span> word, often <span class="tk-k">in</span> Counter(words).items()]
+
+    <span class="tk-k">def</span> total(self):
+        <span class="tk-s">"""How many texts there are, and how many words in all of them."""</span>
+        entry = next(self.tree.scan(<span class="tk-s">b"\0"</span>, <span class="tk-s">b"\1"</span>), <span class="tk-k">None</span>)
+        <span class="tk-k">return</span> TOTAL.unpack(entry[1:]) <span class="tk-k">if</span> entry <span class="tk-k">else</span> (0, 0)
+
+    <span class="tk-k">def</span> count(self, texts, words):
+        <span class="tk-s">"""Change the totals."""</span>
+        old = self.total()
+        self.tree.remove({<span class="tk-s">b"\0"</span> + TOTAL.pack(*old)})
+        self.tree.insert(<span class="tk-s">b"\0"</span> + TOTAL.pack(max(old[0] + texts, 0),
+                                            max(old[1] + words, 0)))
+
+    <span class="tk-k">def</span> check(self, row, transaction):
+        <span class="tk-k">pass</span>                       <span class="tk-c"># nothing has to be unique here</span>
+
+    <span class="tk-k">def</span> insert(self, row, place):
+        <span class="tk-k">with</span> self.tree.file.pool.step():
+            <span class="tk-k">for</span> entry <span class="tk-k">in</span> self.entries(row, place):
+                self.tree.insert(entry)
+            self.count(1, len(self.words(row)))
+
+    <span class="tk-k">def</span> build(self, transaction):
+        entries, texts, words = [], 0, 0
+        <span class="tk-k">for</span> row <span class="tk-k">in</span> self.table.versions():
+            entries += self.entries(row, row[len(self.table.fields)])
+            texts, words = texts + 1, words + len(self.words(row))
+        <span class="tk-k">for</span> entry <span class="tk-k">in</span> sorted(entries):
+            self.tree.insert(entry)
+        self.count(texts, words)
+
+    <span class="tk-k">def</span> remove(self, rows):
+        <span class="tk-k">if</span> rows:
+            at = len(self.table.fields)
+            self.tree.remove({entry <span class="tk-k">for</span> row <span class="tk-k">in</span> rows
+                              <span class="tk-k">for</span> entry <span class="tk-k">in</span> self.entries(row, row[at])})
+            self.count(-len(rows),
+                       -sum(len(self.words(row)) <span class="tk-k">for</span> row <span class="tk-k">in</span> rows))
+</code></pre></div>
+<p>This looks like the index from chapter 6, and it has the same methods. The difference is that one row has many entries.</p>
+<p>The search collects the points for each text that contains at least one of the words. The result is negative. This looks strange, but in SQL small values come first, and the distances of chapter 13 also say “smaller is better”. So all kinds of search work in the same way.</p>
+<div class="excerpt"><header><span><b>words.py</b> <span class="do">Add to the class WordIndex</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="words.py: Add to the class WordIndex"><span class="ctx">class WordIndex:
+    ...
+</span><code data-code>    <span class="tk-k">def</span> postings(self, word):
+        start = <span class="tk-s">b"\1"</span> + word.encode()
+        <span class="tk-k">for</span> entry <span class="tk-k">in</span> self.tree.scan(start + <span class="tk-s">b"\0"</span>, start + <span class="tk-s">b"\1"</span>):
+            <span class="tk-k">yield</span> POSTING.unpack(entry[-POSTING.size:])
+
+    <span class="tk-k">def</span> search(self, text):
+        <span class="tk-s">"""All rows with one of these words: (minus points, place)."""</span>
+        texts, words = self.total()
+        average, found = words / max(texts, 1) <span class="tk-k">or</span> 1, {}
+        <span class="tk-k">for</span> word <span class="tk-k">in</span> dict.fromkeys(split(text)):
+            postings = list(self.postings(word))
+            rare = rarity(len(postings), texts)
+            <span class="tk-k">for</span> *place, often, length <span class="tk-k">in</span> postings:
+                place = tuple(place)
+                found[place] = found.get(place, 0.0) + rare * points(
+                    often, length, average)
+        <span class="tk-k">return</span> sorted([(-total, place) <span class="tk-k">for</span> place, total <span class="tk-k">in</span> found.items()])
+
+    <span class="tk-k">def</span> judge(self, text):
+        <span class="tk-s">"""A function that gives the same result for a single row."""</span>
+        texts, words = self.total()
+        average = words / max(texts, 1) <span class="tk-k">or</span> 1
+        rare = {word: rarity(sum(1 <span class="tk-k">for</span> _ <span class="tk-k">in</span> self.postings(word)), texts)
+                <span class="tk-k">for</span> word <span class="tk-k">in</span> dict.fromkeys(split(text))}
+
+        <span class="tk-k">def</span> score(*row):
+            words = split(*row)
+            often = Counter(words)
+            <span class="tk-k">return</span> 0.0 - sum(rare[word] * points(
+                often[word], len(words), average)
+                <span class="tk-k">for</span> word <span class="tk-k">in</span> rare <span class="tk-k">if</span> often[word])
+        <span class="tk-k">return</span> score
+</code></pre></div>
+<p>Why two functions? <code>search</code> finds the best rows of the whole table. But somebody could also ask for the points of one row, for example to show them in the result. <code>judge</code> calculates them from its text.</p>
+<h2 id="step-3-a-sign-for-it"><span class="step">Step 3</span>A sign for it</h2>
+<p>The sign is <code>&lt;@&gt;</code>. PostgreSQL has nothing like it, but the extension <em>pg_textsearch</em> uses the same one. On the left are the columns, on the right are the words:</p>
+<div class="excerpt is-plain"><pre tabindex="0" role="region" aria-label="Terminal"><code data-code>CREATE INDEX ON events USING bm25 (name, about);
+SELECT name FROM events ORDER BY (name, about) &lt;@&gt; 'rain trio' LIMIT 5;
+</code></pre></div>
+<p>The lexer has to know the sign, and the parser has to know a list in parentheses:</p>
+<div class="excerpt"><header><span><b>sql.py</b> <span class="do">Replace TOKEN</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="sql.py: Replace TOKEN"><code data-code>TOKEN = re.compile(<span class="tk-s">r"""
+    (?P&lt;space&gt;  \s+ | --[^\n]* )
+  | (?P&lt;number&gt; \d+ (?: \.\d+ )? (?: e[+-]?\d+ )? )
+  | (?P&lt;text&gt;   ' (?: [^'] | '' )* ' )
+  | (?P&lt;name&gt;   " [^"]+ " )
+  | (?P&lt;word&gt;   [^\W\d]\w* )
+  | (?P&lt;symbol&gt; &lt;=&gt; | &lt;-&gt; | &lt;\#&gt; | &lt;@&gt; | &lt;= | &gt;= | &lt;&gt; | != | :: | \|\|
+              | [-+*/%(),.;=&lt;&gt;] )
+"""</span>, re.VERBOSE | re.IGNORECASE)
+</code></pre></div>
+<div class="excerpt"><header><span><b>sql.py</b> <span class="do">Add to the end</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="sql.py: Add to the end"><code data-code>STRENGTH[<span class="tk-s">"&lt;@&gt;"</span>] = STRENGTH[<span class="tk-s">"&lt;-&gt;"</span>]
+</code></pre></div>
+<div class="excerpt"><header><span><b>sql.py</b> <span class="do">Replace Parser.value</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="sql.py: Replace Parser.value"><code data-code>    <span class="tk-k">def</span> value(self):
+        token = self.tokens[self.at]
+        <span class="tk-k">if</span> token.kind == <span class="tk-s">"number"</span>:
+            self.at += 1
+            <span class="tk-k">return</span> self.number(token.value)
+        <span class="tk-k">if</span> token.kind == <span class="tk-s">"text"</span>:
+            self.at += 1
+            <span class="tk-k">return</span> Constant(token.value, UNKNOWN)
+        <span class="tk-k">if</span> self.accept(<span class="tk-s">"null"</span>):
+            <span class="tk-k">return</span> NULL
+        <span class="tk-k">if</span> word := self.accept(<span class="tk-s">"true"</span>, <span class="tk-s">"false"</span>):
+            <span class="tk-k">return</span> Constant(word == <span class="tk-s">"true"</span>, BOOLEAN)
+        <span class="tk-k">if</span> self.accept(<span class="tk-s">"not"</span>):
+            <span class="tk-k">return</span> Call(<span class="tk-s">"not"</span>, (self.expression(3),))
+        <span class="tk-k">if</span> self.accept(<span class="tk-s">"-"</span>):
+            <span class="tk-k">return</span> Call(<span class="tk-s">"minus"</span>, (self.expression(10),))
+        <span class="tk-k">if</span> self.accept(<span class="tk-s">"("</span>):
+            trees = self.list_of(self.expression)
+            self.expect(<span class="tk-s">")"</span>)
+            <span class="tk-k">return</span> trees[0] <span class="tk-k">if</span> len(trees) == 1 <span class="tk-k">else</span> Call(<span class="tk-s">"row"</span>, tuple(trees))
+        name = self.name()
+        <span class="tk-k">if</span> self.accept(<span class="tk-s">"("</span>):
+            <span class="tk-k">return</span> Call(name, self.arguments())
+        <span class="tk-k">if</span> self.accept(<span class="tk-s">"."</span>):
+            <span class="tk-k">return</span> Star(name) <span class="tk-k">if</span> self.accept(<span class="tk-s">"*"</span>) <span class="tk-k">else</span> Column(
+                self.name(), name)
+        <span class="tk-k">return</span> Column(name)
+</code></pre></div>
+<p>To calculate the points of a row, its text is not enough. You also need to know how rare the words are in the <em>whole table</em>, and only the index knows this. So an expression must be able to find the index. Until now, a column that an expression can see has a table name. Now it also knows the table itself:</p>
+<div class="excerpt"><header><span><b>expressions.py</b> <span class="do">Replace Visible</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="expressions.py: Replace Visible"><code data-code><span class="tk-k">class</span> Visible(NamedTuple):
+    <span class="tk-s">"""A column that an expression may use."""</span>
+    table: str
+    name: str
+    type: Type
+    hidden: bool = <span class="tk-k">False</span>           <span class="tk-c"># not part of SELECT *</span>
+    home: object = <span class="tk-k">None</span>            <span class="tk-c"># the Table that it belongs to</span>
+</code></pre></div>
+<div class="excerpt"><header><span><b>table.py</b> <span class="do">Replace Table.columns</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="table.py: Replace Table.columns"><code data-code>    <span class="tk-k">def</span> columns(self, alias=<span class="tk-k">None</span>):
+        <span class="tk-s">"""What a row of this table looks like to an expression."""</span>
+        alias = alias <span class="tk-k">or</span> self.name
+        <span class="tk-k">return</span> [Visible(alias, field.name, field.type, <span class="tk-k">False</span>, self)
+                <span class="tk-k">for</span> field <span class="tk-k">in</span> self.fields] + [
+                Visible(alias, <span class="tk-s">"ctid"</span>, TID, hidden=<span class="tk-k">True</span>),
+                Visible(alias, <span class="tk-s">"xmin"</span>, XID, hidden=<span class="tk-k">True</span>),
+                Visible(alias, <span class="tk-s">"xmax"</span>, XID, hidden=<span class="tk-k">True</span>)]
+</code></pre></div>
+<div class="excerpt"><header><span><b>expressions.py</b> <span class="do">Replace Compiler.compile</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="expressions.py: Replace Compiler.compile"><code data-code>    <span class="tk-k">def</span> compile(self, tree):
+        <span class="tk-k">if</span> isinstance(tree, Call) <span class="tk-k">and</span> tree.name <span class="tk-k">in</span> DISTANCES:
+            typed = self.distance(tree)
+        <span class="tk-k">elif</span> isinstance(tree, Call) <span class="tk-k">and</span> tree.name == <span class="tk-s">"&lt;@&gt;"</span>:
+            typed = self.match(tree)
+        <span class="tk-k">else</span>:
+            kind = type(tree).__name__.lower()
+            typed = getattr(self, <span class="tk-s">"compile_"</span> + kind)(tree)
+        <span class="tk-k">if</span> isinstance(tree, Call) <span class="tk-k">and</span> <span class="tk-k">not</span> any(
+                isinstance(part, (Column, Slot)) <span class="tk-k">for</span> part <span class="tk-k">in</span> parts(tree)):
+            <span class="tk-k">return</span> Typed(once(typed.run), typed.type)
+        <span class="tk-k">return</span> typed
+
+    <span class="tk-k">def</span> match(self, tree):
+        <span class="tk-s">"""The points of a row for some words."""</span>
+        index, slots, text = self.word_index(tree)
+        <span class="tk-k">if</span> text <span class="tk-k">is</span> <span class="tk-k">None</span>:
+            <span class="tk-k">return</span> Typed(<span class="tk-k">lambda</span> row: <span class="tk-k">None</span>, DOUBLE)
+        judge = once(<span class="tk-k">lambda</span> row: index.judge(text))
+        <span class="tk-k">return</span> Typed(<span class="tk-k">lambda</span> row: judge(row)(*[row[i] <span class="tk-k">for</span> i <span class="tk-k">in</span> slots]),
+                     DOUBLE)
+
+    <span class="tk-k">def</span> word_index(self, tree):
+        <span class="tk-s">"""For (columns) &lt;@&gt; text: the index, the columns' positions,
+        and the text."""</span>
+        left, right = tree.args
+        names = left.args <span class="tk-k">if</span> getattr(left, <span class="tk-s">"name"</span>, <span class="tk-s">""</span>) == <span class="tk-s">"row"</span> <span class="tk-k">else</span> (left,)
+        slots = [part <span class="tk-k">if</span> isinstance(part, Slot) <span class="tk-k">else</span> self.slot(part)
+                 <span class="tk-k">for</span> part <span class="tk-k">in</span> names]
+        text = self.adapt(self.compile(right), TEXT)
+        <span class="tk-k">if</span> <span class="tk-k">None</span> <span class="tk-k">in</span> slots <span class="tk-k">or</span> text.type != TEXT:
+            self.no_such(<span class="tk-s">"&lt;@&gt;"</span>, [self.compile(names[0]), text])
+        <span class="tk-k">if</span> any(isinstance(part, (Column, Slot)) <span class="tk-k">for</span> part <span class="tk-k">in</span> parts(right)):
+            <span class="tk-k">raise</span> DatabaseError(<span class="tk-s">"0A000"</span>, <span class="tk-s">"the words after &lt;@&gt; cannot come "</span>
+                                <span class="tk-s">"from a column"</span>)
+        found = [self.columns[slot.index] <span class="tk-k">for</span> slot <span class="tk-k">in</span> slots]
+        wanted = [column.name <span class="tk-k">for</span> column <span class="tk-k">in</span> found]
+        <span class="tk-k">for</span> index <span class="tk-k">in</span> found[0].home.indexes <span class="tk-k">if</span> found[0].home <span class="tk-k">else</span> ():
+            <span class="tk-k">if</span> index.method == <span class="tk-s">"bm25"</span> <span class="tk-k">and</span> index.fields == wanted:
+                <span class="tk-k">return</span> index, [slot.index <span class="tk-k">for</span> slot <span class="tk-k">in</span> slots], text.run(())
+        <span class="tk-k">raise</span> DatabaseError(<span class="tk-s">"55000"</span>, <span class="tk-s">"&lt;@&gt; needs a bm25 index on "</span>
+                            <span class="tk-s">f"</span><span class="tk-s">(</span>{<span class="tk-s">', '</span>.join(wanted)}<span class="tk-s">)</span><span class="tk-s">"</span>)
+</code></pre></div>
+<p><code>CREATE INDEX</code> accepts the new kind for columns with text:</p>
+<div class="excerpt"><header><span><b>catalog.py</b> <span class="do">Replace check_method</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="catalog.py: Replace check_method"><code data-code><span class="tk-k">def</span> check_method(table, columns, unique, method, operators):
+    <span class="tk-s">"""Refuse an index that does not make sense."""</span>
+    <span class="tk-k">if</span> method <span class="tk-k">not</span> <span class="tk-k">in</span> METHODS:
+        <span class="tk-k">raise</span> DatabaseError(
+            <span class="tk-s">"42704"</span>, <span class="tk-s">f'</span><span class="tk-s">access method "</span>{method}<span class="tk-s">" does not exist</span><span class="tk-s">'</span>)
+    <span class="tk-k">if</span> operators <span class="tk-k">and</span> operators <span class="tk-k">not</span> <span class="tk-k">in</span> METHODS[method]:
+        <span class="tk-k">raise</span> DatabaseError(<span class="tk-s">"42704"</span>, <span class="tk-s">f'</span><span class="tk-s">operator class "</span>{operators}<span class="tk-s">" does not </span><span class="tk-s">'</span>
+                            <span class="tk-s">f'</span><span class="tk-s">exist for access method "</span>{method}<span class="tk-s">"</span><span class="tk-s">'</span>)
+    <span class="tk-k">if</span> method == <span class="tk-s">"btree"</span>:
+        <span class="tk-k">return</span>
+    <span class="tk-k">if</span> unique <span class="tk-k">or</span> method == <span class="tk-s">"hnsw"</span> <span class="tk-k">and</span> len(columns) &gt; 1:
+        <span class="tk-k">raise</span> DatabaseError(<span class="tk-s">"0A000"</span>, <span class="tk-s">f'</span><span class="tk-s">access method "</span>{method}<span class="tk-s">" does not </span><span class="tk-s">'</span>
+                            <span class="tk-s">"support unique or multicolumn indexes"</span>)
+    types = [f.type <span class="tk-k">for</span> name <span class="tk-k">in</span> columns
+             <span class="tk-k">for</span> f <span class="tk-k">in</span> table.fields <span class="tk-k">if</span> f.name == name]
+    <span class="tk-k">if</span> method == <span class="tk-s">"hnsw"</span> <span class="tk-k">and</span> <span class="tk-k">not</span> operators:
+        <span class="tk-k">raise</span> DatabaseError(
+            <span class="tk-s">"42704"</span>, <span class="tk-s">f"</span><span class="tk-s">data type </span>{types[0].name}<span class="tk-s"> has no default operator </span><span class="tk-s">"</span>
+            <span class="tk-s">f'</span><span class="tk-s">class for access method "</span>{method}<span class="tk-s">"</span><span class="tk-s">'</span>)
+    <span class="tk-k">for</span> type_ <span class="tk-k">in</span> types:
+        <span class="tk-k">if</span> <span class="tk-k">not</span> (is_vector(type_) <span class="tk-k">if</span> method == <span class="tk-s">"hnsw"</span> <span class="tk-k">else</span> type_ == TEXT):
+            <span class="tk-k">raise</span> DatabaseError(<span class="tk-s">"42804"</span>, <span class="tk-s">f'</span><span class="tk-s">access method "</span>{method}<span class="tk-s">" does not </span><span class="tk-s">'</span>
+                                <span class="tk-s">f"</span><span class="tk-s">accept data type </span>{type_.name}<span class="tk-s">"</span>)
+</code></pre></div>
+<div class="excerpt"><header><span><b>catalog.py</b> <span class="do">Replace METHODS</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="catalog.py: Replace METHODS"><code data-code>METHODS = {<span class="tk-s">"btree"</span>: (), <span class="tk-s">"hnsw"</span>: OPERATORS, <span class="tk-s">"bm25"</span>: ()}
+</code></pre></div>
+<div class="excerpt"><header><span><b>catalog.py</b> <span class="do">Replace Catalog.make_index</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="catalog.py: Replace Catalog.make_index"><code data-code>    <span class="tk-k">def</span> make_index(self, number, table, details):
+        file = self.pool.open(<span class="tk-s">f"</span>{number}<span class="tk-s">.db</span><span class="tk-s">"</span>)
+        kinds = {<span class="tk-s">"hnsw"</span>: GraphIndex, <span class="tk-s">"bm25"</span>: WordIndex}
+        method = details.get(<span class="tk-s">"method"</span>, <span class="tk-s">"btree"</span>)
+        <span class="tk-k">if</span> method <span class="tk-k">in</span> kinds:
+            index = kinds[method](number, details, table, file)
+        <span class="tk-k">else</span>:
+            index = Index(number, details[<span class="tk-s">"name"</span>], table,
+                          details[<span class="tk-s">"columns"</span>], details[<span class="tk-s">"unique"</span>], file)
+        index.details = details
+        <span class="tk-k">return</span> index
+</code></pre></div>
+<div class="excerpt"><header><span><b>catalog.py</b> <span class="do">Add to the imports</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="catalog.py: Add to the imports"><code data-code><span class="tk-k">from</span> words <span class="tk-k">import</span> WordIndex
+</code></pre></div>
+<h2 id="step-4-the-best-rows-first"><span class="step">Step 4</span>The best rows first</h2>
+<p>The step for the plan reads the rows in the order of their points. Texts without any of the words have no points. They come last, and only if somebody still asks for more rows.</p>
+<div class="excerpt"><header><span><b>nodes.py</b> <span class="do">Add to the end</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="nodes.py: Add to the end"><code data-code><span class="tk-k">class</span> WordScan(IndexScan):
+    <span class="tk-s">"""The rows in the order of their points for some words."""</span>
+
+    <span class="tk-k">def</span> __init__(self, table, alias, index, text, rest=<span class="tk-k">True</span>):
+        self.table, self.columns = table, table.columns(alias)
+        self.index, self.text, self.rest = index, text, rest
+
+    <span class="tk-k">def</span> rows(self):
+        snapshot, seen = self.transaction.snapshot, set()
+        <span class="tk-k">for</span> _, place <span class="tk-k">in</span> self.index.search(self.text):
+            seen.add(place)
+            row = self.table.read(place, snapshot)
+            <span class="tk-k">if</span> row:
+                <span class="tk-k">yield</span> row
+        <span class="tk-k">if</span> self.rest:              <span class="tk-c"># then those without any of the words</span>
+            <span class="tk-k">for</span> row <span class="tk-k">in</span> self.table.scan(snapshot):
+                <span class="tk-k">if</span> row[len(self.table.fields)] <span class="tk-k">not</span> <span class="tk-k">in</span> seen:
+                    <span class="tk-k">yield</span> row
+</code></pre></div>
+<div class="excerpt"><header><span><b>planner.py</b> <span class="do">Add to the class Planner</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="planner.py: Add to the class Planner"><span class="ctx">class Planner:
+    ...
+</span><code data-code>    <span class="tk-k">def</span> by_words(self, select, source, node, tree, rest=<span class="tk-k">True</span>):
+        <span class="tk-s">"""The rows with the most points for some words."""</span>
+        compiler = Compiler(self.all_columns)
+        index, _, text = compiler.word_index(tree)
+        <span class="tk-k">if</span> text <span class="tk-k">is</span> <span class="tk-k">None</span>:
+            <span class="tk-k">return</span> <span class="tk-k">None</span>
+        table = self.catalog.table(source.table)
+        conditions = split_and(select.where)
+        rows, _ = table.size()
+        share = max(self.guess.share(conditions), 1 / max(rows, 1))
+        need = min((select.limit + select.skip) / share, rows)
+        scan = WordScan(table, source.alias, index, text, rest)
+        <span class="tk-k">return</span> self.filter(price(scan, need, SEARCH + need * FETCH),
+                           conditions)
+</code></pre></div>
+<h2 id="step-5-merge-two-rankings"><span class="step">Step 5</span>Merge two rankings</h2>
+<p>Now there are two rankings. The one by words finds the Rain Trio. The one by meaning finds something calm for a Sunday. Most people who search want a bit of both, and do not tell you which.</p>
+<p>Can you add the two results? A cosine distance is between 0 and 2, and the points of BM25 can be 3 or 17. The sum would mean nothing. But both rankings have something in common: a <em>place</em>. First place is first place.</p>
+<p>So forget the numbers, and use only the places. For each ranking, a row gets</p>
+<div class="excerpt is-plain"><pre tabindex="0" role="region" aria-label="Terminal"><code data-code>1 / (60 + its place)
+</code></pre></div>
+<p>and the row with the largest sum wins. This is called <em>reciprocal rank fusion</em>, RRF for short. The 60 makes sure that the first place in one ranking does not beat everything else. A row that is quite good in both rankings beats a row that is the best in only one.</p>
+<figure class="fig" id="merge"><span class="fig-label">FIG_031</span><div class="fig-body" data-fig="merge"><noscript>This figure needs JavaScript.</noscript></div><figcaption><b>Two rankings become one</b> Pick a search and see where each event was before and after the merge.</figcaption></figure>
+<div class="excerpt"><header><span><b>nodes.py</b> <span class="do">Add to the end</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="nodes.py: Add to the end"><code data-code>CLOSE = 60                         <span class="tk-c"># makes the first places more similar</span>
+
+
+<span class="tk-k">class</span> Fusion(Node):
+    <span class="tk-s">"""Merges two rankings of rows from the same table."""</span>
+
+    <span class="tk-k">def</span> __init__(self, source, right, at):
+        self.source, self.right = source, right
+        self.columns, self.at = source.columns, at     <span class="tk-c"># where the ctid is</span>
+
+    <span class="tk-k">def</span> rows(self):
+        total, rows = {}, {}
+        <span class="tk-k">for</span> ranking <span class="tk-k">in</span> (self.source, self.right):
+            <span class="tk-k">for</span> place, row <span class="tk-k">in</span> enumerate(ranking.rows(), 1):
+                key = row[self.at]
+                total[key] = total.get(key, 0) + 1 / (CLOSE + place)
+                rows[key] = row
+        <span class="tk-k">for</span> key <span class="tk-k">in</span> sorted(total, key=total.get, reverse=<span class="tk-k">True</span>):
+            <span class="tk-k">yield</span> rows[key]
+</code></pre></div>
+<p>In SQL it is called <code>rrf</code>:</p>
+<div class="excerpt is-plain"><pre tabindex="0" role="region" aria-label="Terminal"><code data-code>SELECT name FROM events ORDER BY rrf(meaning &lt;=&gt; embed('rain trio'), (name, about) &lt;@&gt; 'rain trio') LIMIT 5;
+</code></pre></div>
+<p>It is not a normal function. A normal function calculates its result from a single row, and nobody can know the place of a row without looking at the others. So the planner recognizes the name, makes a plan for each of the two rankings, and puts the new step on top. Each ranking gives its best 40 rows, or more if the query asks for more.</p>
+<div class="excerpt"><header><span><b>planner.py</b> <span class="do">Add to the class Planner</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="planner.py: Add to the class Planner"><span class="ctx">class Planner:
+    ...
+</span><code data-code>    <span class="tk-k">def</span> by_both(self, select, source, node, tree):
+        <span class="tk-s">"""The best rows of two rankings, merged by their places."""</span>
+        <span class="tk-k">if</span> len(tree.args) != 2:
+            <span class="tk-k">raise</span> DatabaseError(<span class="tk-s">"42883"</span>, <span class="tk-s">"rrf needs two rankings"</span>)
+        depth = max(DEPTH, select.limit + select.skip)
+        part = dataclasses.replace(select, limit=depth, skip=0)
+        ways = []
+        <span class="tk-k">for</span> ranking <span class="tk-k">in</span> tree.args:
+            <span class="tk-k">if</span> getattr(ranking, <span class="tk-s">"name"</span>, <span class="tk-s">""</span>) == <span class="tk-s">"&lt;@&gt;"</span>:
+                way = self.by_words(part, source, <span class="tk-k">None</span>, ranking, rest=<span class="tk-k">False</span>)
+                <span class="tk-k">if</span> <span class="tk-k">not</span> way:
+                    <span class="tk-k">raise</span> DatabaseError(<span class="tk-s">"22004"</span>, <span class="tk-s">"the words are NULL"</span>)
+            <span class="tk-k">else</span>:
+                node = self.read(select)
+                way = self.by_graph(part, source, node, ranking) <span class="tk-k">or</span> price(
+                    Sort(node, [(Compiler(node.columns).compile(ranking).run,
+                                 <span class="tk-k">False</span>)], depth), node.guess, node.cost)
+            ways.append(price(Limit(way, depth, 0), depth, way.cost))
+        at = len(self.catalog.table(source.table).fields)
+        <span class="tk-k">return</span> price(Fusion(*ways, at), depth, ways[0].cost + ways[1].cost)
+</code></pre></div>
+<div class="excerpt"><header><span><b>planner.py</b> <span class="do">Add to the end</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="planner.py: Add to the end"><code data-code>DEPTH = 40                         <span class="tk-c"># how many rows of a ranking are merged</span>
+</code></pre></div>
+<div class="excerpt"><header><span><b>planner.py</b> <span class="do">Replace Planner.ranked</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="planner.py: Replace Planner.ranked"><code data-code>    <span class="tk-k">def</span> ranked(self, select, node, order):
+        <span class="tk-s">"""ORDER BY … LIMIT: does an index have the rows in this order?"""</span>
+        source = select.tables[0] <span class="tk-k">if</span> len(select.tables) == 1 <span class="tk-k">else</span> <span class="tk-k">None</span>
+        name = getattr(order[0].tree, <span class="tk-s">"name"</span>, <span class="tk-s">""</span>) <span class="tk-k">if</span> order <span class="tk-k">else</span> <span class="tk-s">""</span>
+        <span class="tk-k">if</span> (source <span class="tk-k">is</span> <span class="tk-k">None</span> <span class="tk-k">or</span> source.args <span class="tk-k">is</span> <span class="tk-k">not</span> <span class="tk-k">None</span> <span class="tk-k">or</span> select.lock
+                <span class="tk-k">or</span> select.distinct <span class="tk-k">or</span> select.limit <span class="tk-k">is</span> <span class="tk-k">None</span>
+                <span class="tk-k">or</span> len(order) != 1 <span class="tk-k">or</span> order[0].down):
+            <span class="tk-k">if</span> name == <span class="tk-s">"rrf"</span>:
+                <span class="tk-k">raise</span> DatabaseError(<span class="tk-s">"0A000"</span>, <span class="tk-s">"rrf only works in SELECT … "</span>
+                                    <span class="tk-s">"ORDER BY rrf(…) LIMIT …"</span>)
+            <span class="tk-k">return</span> node, order
+        way = {<span class="tk-s">"&lt;@&gt;"</span>: self.by_words, <span class="tk-s">"rrf"</span>: self.by_both}.get(
+            name, self.by_graph)
+        better = way(select, source, node, order[0].tree)
+        <span class="tk-k">return</span> (better, []) <span class="tk-k">if</span> better <span class="tk-k">else</span> (node, order)
+</code></pre></div>
+<div class="excerpt"><header><span><b>planner.py</b> <span class="do">Add to the imports</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="planner.py: Add to the imports"><code data-code><span class="tk-k">import</span> dataclasses
+<span class="tk-k">from</span> nodes <span class="tk-k">import</span> Fusion, WordScan
+</code></pre></div>
+<h2 id="see-it-work">See it work</h2>
+<p>If your table <code>events</code> from chapter 13 is still there, leave out the first three commands.</p>
+<div class="excerpt is-plain"><pre tabindex="0" role="region" aria-label="Terminal"><code data-code>shop=&gt; CREATE TABLE events (id integer PRIMARY KEY, name text, kind text, city text, day date, price integer, about text, meaning vector(64));
+CREATE TABLE
+shop=&gt; \i shop/events.sql
+INSERT 0 200
+shop=&gt; UPDATE events SET meaning = embed(name || '. ' || about);
+UPDATE 200
+shop=&gt; CREATE INDEX ON events USING bm25 (name, about);
+CREATE INDEX
+shop=&gt; VACUUM ANALYZE events;
+VACUUM
+</code></pre></div>
+<p>First the complaint, and then the same search by words:</p>
+<div class="excerpt is-plain"><pre tabindex="0" role="region" aria-label="Terminal"><code data-code>shop=&gt; SELECT name FROM events ORDER BY meaning &lt;=&gt; embed('rain trio') LIMIT 4;
+         name
+-----------------------
+ Harvest Home
+ Lanterns on the River
+ Night Swimmers
+ The Weather Machine
+(4 rows)
+
+shop=&gt; SELECT name, about FROM events ORDER BY (name, about) &lt;@&gt; 'rain trio' LIMIT 4;
+      name      |                                                about
+----------------+------------------------------------------------------------------------------------------------------
+ Rain Trio      | Piano, double bass and brushes on the drums. Slow pieces that leave a lot of room between the notes.
+ After the Rain | Simple melodies on an old upright piano. The rain is on tape, unless it is real.
+ Salon Mirabel  | French songs about rain, wine and lost letters, with an accordion.
+ Low Tide       | A guitar trio plays unhurried music with the windows open to the sea.
+(4 rows)
+</code></pre></div>
+<p>Rain Trio is first, because it is the only text with both words. Now a search that needs both, words and meaning. Somebody wants “a quiet evening with a saxophone”:</p>
+<div class="excerpt is-plain"><pre tabindex="0" role="region" aria-label="Terminal"><code data-code>shop=&gt; SELECT name, about FROM events ORDER BY meaning &lt;=&gt; embed('a quiet evening with a saxophone') LIMIT 4;
+        name         |                                    about
+---------------------+------------------------------------------------------------------------------
+ Midnight Tram       | Clarinet, vibraphone and bass. Relaxed swing for the last drink of the day.
+ Ida Solheim Quartet | Saxophone and piano in long, calm lines. Music for a snowy evening.
+ Blue Hour Piano     | Soft piano at sunset with a view of the river. A calm start to the evening.
+ Harlow and Finch    | Two voices so close that they sound like one. Mostly sad songs, softly sung.
+(4 rows)
+
+shop=&gt; SELECT name, about FROM events ORDER BY (name, about) &lt;@&gt; 'a quiet evening with a saxophone' LIMIT 4;
+        name         |                                               about
+---------------------+---------------------------------------------------------------------------------------------------
+ Ida Solheim Quartet | Saxophone and piano in long, calm lines. Music for a snowy evening.
+ Ballroom Ghosts     | Waltzes and foxtrots in a ballroom with mirrors. Evening dress is encouraged.
+ Blue Hour Piano     | Soft piano at sunset with a view of the river. A calm start to the evening.
+ Marta Vellin        | A single piano in a dark room. Quiet pieces for the end of the week, best heard with closed eyes.
+(4 rows)
+
+shop=&gt; SELECT name, about FROM events ORDER BY rrf(meaning &lt;=&gt; embed('a quiet evening with a saxophone'), (name, about) &lt;@&gt; 'a quiet evening with a saxophone') LIMIT 4;
+         name         |                                            about
+----------------------+---------------------------------------------------------------------------------------------
+ Ida Solheim Quartet  | Saxophone and piano in long, calm lines. Music for a snowy evening.
+ Blue Hour Piano      | Soft piano at sunset with a view of the river. A calm start to the evening.
+ Quiet Harbour        | Soft synthesizers and recordings of waves. People lie on mats and some of them fall asleep.
+ The Silent Film Hour | A silent comedy from 1924 with a pianist who plays along live.
+(4 rows)
+</code></pre></div>
+<p>By meaning, a clarinet comes first. By words, waltzes in a ballroom are second, because their text contains “evening”, “with” and “a”. The quartet with the saxophone is good in both, and so it wins. This is what people call <em>hybrid search</em>.</p>
+<p>It is still SQL, so a condition works as always. Look at the plan:</p>
+<div class="excerpt is-plain"><pre tabindex="0" role="region" aria-label="Terminal"><code data-code>shop=&gt; EXPLAIN SELECT name FROM events WHERE city = 'Bergen' ORDER BY rrf(meaning &lt;=&gt; embed('saxophone'), (name, about) &lt;@&gt; 'saxophone') LIMIT 3;
+                                           QUERY PLAN
+------------------------------------------------------------------------------------------------
+ Limit
+    -&gt; Project
+       -&gt; Fusion  (guess 40 rows, cost 860)
+          -&gt; Limit  (guess 40 rows, cost 220)
+             -&gt; Sort  (guess 25 rows, cost 220)
+                -&gt; Filter: city = 'Bergen'  (guess 25 rows, cost 220)
+                   -&gt; Table scan on events  (guess 200 rows, cost 200)
+          -&gt; Limit  (guess 40 rows, cost 640)
+             -&gt; Filter: city = 'Bergen'  (guess 25 rows, cost 640)
+                -&gt; Index scan on events using events_name_about_idx  (guess 200 rows, cost 620)
+(10 rows)
+</code></pre></div>
+<p>And now the honest part. Does the merged search find the Rain Trio?</p>
+<div class="excerpt is-plain"><pre tabindex="0" role="region" aria-label="Terminal"><code data-code>shop=&gt; SELECT name FROM events ORDER BY rrf(meaning &lt;=&gt; embed('rain trio'), (name, about) &lt;@&gt; 'rain trio') LIMIT 8;
+         name
+-----------------------
+ Salon Mirabel
+ After the Rain
+ Slow Food, Slow Music
+ Low Tide
+ Kitchen Knives
+ Harvest Home
+ Rain Trio
+ Lanterns on the River
+(8 rows)
+</code></pre></div>
+<p>It is at place 7. That is better than 49, but not good. The fusion sees that Rain Trio is first in one ranking, and does not see <em>how clearly</em> it is first. Events that are fairly good in both rankings pass it. In a real shop, look for an exact name first, for example with <code>WHERE lower(name) = 'rain trio'</code>, and show this event above all others.</p>
+<div class="excerpt is-plain"><pre tabindex="0" role="region" aria-label="Terminal"><code data-code>python check.py 15
+</code></pre></div>
+<h2 id="common-traps">Common traps</h2>
+<div class="trap"><p><strong>Adding points and distances.</strong> It looks simpler than RRF, and it works until the points become larger. BM25 has no upper limit, so one rare word can drown the meaning completely.</p></div>
+<div class="trap"><p><strong>Expecting “songs” to find “song”.</strong> Your index compares whole words. For it, these are as different as “song” and “tax”. The search by meaning helps here, and that is one more reason to merge both.</p></div>
+<div class="trap"><p><strong>Two indexes, one text.</strong> If the vector was made from the name and the description, but the word index only covers the description, the two rankings talk about different texts. Use the same columns.</p></div>
+<h2 id="how-postgresql-does-it">How PostgreSQL does it</h2>
+<ul><li><strong>Its own text search.</strong> PostgreSQL has the types <code>tsvector</code> and <code>tsquery</code> and an inverted index called GIN. It cuts off endings, so “songs” and “song” are the same, and it knows which words to leave out in many languages. Its ranking does not know how rare a word is in your table.</li><li><strong>BM25 comes from extensions</strong>, for example pg_textsearch and ParadeDB’s pg_search. They compress the entries of the index and skip those that cannot make it into the best ten. Yours reads all entries of each word.</li><li><strong>No <code>rrf</code>.</strong> In PostgreSQL, you write the two searches as subqueries, number their rows with <code>row_number()</code>, join them, and add up the fractions yourself. It is the same calculation, only longer.</li><li><strong>Old versions.</strong> Until the vacuum comes, removed texts count when your index weighs a word. Some search engines work this way, too.</li></ul>
+<h2 id="say-it-out-loud">Say it out loud</h2>
+<div class="qa"><div class="row"><span class="lab">IN:</span><span class="q">Our product search uses embeddings. Users complain that it does not find products by their exact name. What would you do?</span></div><div class="row"><span class="lab">OUT:</span><div class="a">Embeddings find what is similar, so an exact name can lose against something related. I would add a keyword index with BM25 and merge both rankings, for example with reciprocal rank fusion. It only uses the positions, so I do not have to compare scores that have nothing in common. For exact names and product numbers I would check for a direct hit first, because a fusion can still push it down. And I would collect real searches with the right answers, to measure whether it gets better.</div></div></div>
+<h2 id="test-yourself">Test yourself</h2>
+<details><summary>Why does the word “a” hardly change the order of the results?</summary>
+<p>It is in most of the texts, so its rarity is small. Here it is in 126 of 200, which gives 0.46. For “saxophone”, which is in one text, it is 4.9.</p>
+</details>
+<details><summary>An event is at place 3 in one ranking and does not appear in the other. Another one is at place 20 in both. Which one wins with RRF?</summary>
+<p>The second one. 1/63 is about 0.016. Two times 1/80 is 0.025.</p>
+</details>
+<details><summary>Why can &lt;code&gt;rrf&lt;/code&gt; not be an ordinary function like &lt;code&gt;lower&lt;/code&gt;?</summary>
+<p>An ordinary function gets the values of one row. The place of a row in a ranking depends on all the other rows, so the planner has to build steps that look at all of them.</p>
+</details>
+<div class="done"><p>Does <code>python check.py 15</code> say that all passed? Then this chapter is done. Your progress stays in this browser.</p><button class="btn" type="button" data-finish="15_words" hidden>Mark as done</button></div>
+</div>
+</article>
+<nav class="pager measure" aria-label="Before and next"><a href="hnsw.html"><small>&larr; Before</small>Too many to compare one by one</a><a href="guard.html"><small>Next &rarr;</small>Only what this user may see</a></nav>
+<footer class="footer">
+<span>An independent guide, not connected to the PostgreSQL project. For learning, not for real data.</span>
+<span><a href="https://github.com/JeyaVardhan-L/Make-your-own-Database/blob/main/LICENSE">MIT license</a> · <a href="https://github.com/JeyaVardhan-L/Make-your-own-Database/issues">Report a mistake</a></span>
+</footer>
+</main>
+<script src="assets/site.js" defer></script>
+<script src="assets/figures.js" defer></script>
+</body>
+</html>

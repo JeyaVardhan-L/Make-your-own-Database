@@ -1,0 +1,231 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>3. More data than memory · Build a database</title>
+<meta name="description" content="Keep the pages that are needed now in memory, and let the others wait on the disk.">
+<link rel="canonical" href="https://jeyavardhan-l.github.io/Make-your-own-Database/pool.html">
+<meta property="og:title" content="3. More data than memory · Build a database">
+<meta property="og:description" content="Keep the pages that are needed now in memory, and let the others wait on the disk.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://jeyavardhan-l.github.io/Make-your-own-Database/pool.html">
+<link rel="icon" href="assets/icon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&amp;family=Source+Serif+4:ital,opsz,wght@0,8..60,400;0,8..60,500;0,8..60,600;1,8..60,400&amp;display=swap">
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to the text</a>
+<header class="topbar">
+<a class="brand" href="index.html">Build a database <span>/ field guide</span></a>
+<nav class="nav" aria-label="Main"><a href="index.html">Guide</a><a href="start.html">Start</a><a href="https://github.com/JeyaVardhan-L/Make-your-own-Database">GitHub</a></nav>
+</header>
+<main class="page" id="main">
+<div class="backbar"><a class="backlink" href="index.html#contents">&larr; Contents</a></div>
+<div class="divider">03 &middot; More data than memory</div>
+<article>
+<header class="chapter-head"><span class="num">CHAPTER 03</span><h1>More data than memory</h1><p class="lede">Keep the pages that are needed now in memory, and let the others wait on the disk.</p></header>
+<div class="prose">
+<details class="jump"><summary>On this page</summary><ol><li><a href="#a-shelf-next-to-the-desk">A shelf next to the desk</a></li><li><a href="#guess-cheaply">Guess cheaply</a></li><li><a href="#step-1-frames">Step 1: frames</a></li><li><a href="#step-2-make-room">Step 2: make room</a></li><li><a href="#step-3-files-that-go-through-the-pool">Step 3: files that go through the pool</a></li><li><a href="#see-it-work">See it work</a></li><li><a href="#common-traps">Common traps</a></li><li><a href="#what-if-the-program-is-killed-now">What if the program is killed now?</a></li><li><a href="#how-postgresql-does-it">How PostgreSQL does it</a></li><li><a href="#say-it-out-loud">Say it out loud</a></li><li><a href="#test-yourself">Test yourself</a></li></ol></details>
+<p>The heap works, and it is slow. Every look at a row reads a page from the disk, even if the same page was read a moment ago. The owner opens the list of tonight’s orders forty times a day, and forty times the same pages come from the disk.</p>
+<p>You could load the whole file into memory at the start. That works until the orders of five years need more memory than the laptop has.</p>
+<h2 id="a-shelf-next-to-the-desk">A shelf next to the desk</h2>
+<p>Think of an archive with thousands of folders and a small shelf beside your desk. When you need a folder, look at the shelf first. If it is there, you save the walk. If it is not, fetch it and put it on the shelf. When the shelf is full, take one folder back to make room.</p>
+<p>The shelf is the <em>buffer pool</em>. It has a fixed number of places, called <em>frames</em>, and each holds one page. Everything in your database will read and change pages through it.</p>
+<figure class="fig" id="clock"><span class="fig-label">FIG_007</span><div class="fig-body" data-fig="clock"><noscript>This figure needs JavaScript.</noscript></div><figcaption><b>A pool with four frames</b> Ask for pages and see which ones have to leave. Change a page too, and watch what happens before it goes.</figcaption></figure>
+<p>Three questions come up:</p>
+<ol><li><strong>Which page leaves?</strong> The best choice would be the one that is not needed for the longest time. Nobody knows the future, so guess: a page that was not used lately is probably not needed soon.</li><li><strong>What if the page was changed?</strong> Then the copy on the disk is out of date. Such a page is called <em>dirty</em>. It must be written to the disk before it leaves.</li><li><strong>What if somebody is working on it right now?</strong> Then it must stay. While a page is being changed it is <em>pinned</em>, and a pinned page cannot leave.</li></ol>
+<h2 id="guess-cheaply">Guess cheaply</h2>
+<p>You could note the exact time of every use and throw out the oldest. That costs time at every single access. The trick most databases use is rougher and almost free: each frame gets a mark when it is used.</p>
+<p>To find a victim, go round the frames like the hand of a clock. If a frame has a mark, take the mark away and move on. That is its second chance. If it has no mark, nobody used it since the hand last came by. That page leaves.</p>
+<figure class="fig" id="hits"><span class="fig-label">FIG_008</span><div class="fig-body" data-fig="hits"><noscript>This figure needs JavaScript.</noscript></div><figcaption><b>How big should the shelf be?</b> Change the size of the pool and see how often a page is already there. Compare a busy evening with a report that reads everything.</figcaption></figure>
+<h2 id="step-1-frames"><span class="step">Step 1</span>Frames</h2>
+<div class="excerpt"><header><span><b>pool.py</b> <span class="do">New file</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="pool.py: New file"><code data-code><span class="tk-s">"""The buffer pool: a fixed number of pages, kept in memory."""</span>
+<span class="tk-k">import</span> os
+<span class="tk-k">from</span> collections <span class="tk-k">import</span> deque
+<span class="tk-k">from</span> contextlib <span class="tk-k">import</span> contextmanager
+
+<span class="tk-k">from</span> errors <span class="tk-k">import</span> DatabaseError
+<span class="tk-k">from</span> pages <span class="tk-k">import</span> Page, PageFile
+
+
+<span class="tk-k">class</span> Frame:
+    <span class="tk-s">"""One page in memory, and what we know about it."""</span>
+
+    <span class="tk-k">def</span> __init__(self, file, number, page):
+        self.file, self.number, self.page = file, number, page
+        self.dirty = <span class="tk-k">False</span>         <span class="tk-c"># changed since it was read</span>
+        self.pins = 0              <span class="tk-c"># how many are working on it</span>
+        self.recent = <span class="tk-k">True</span>         <span class="tk-c"># used since the hand came by</span>
+
+
+<span class="tk-k">class</span> Pool:
+    <span class="tk-k">def</span> __init__(self, folder, size=1024):
+        os.makedirs(folder, exist_ok=<span class="tk-k">True</span>)
+        self.folder, self.size = folder, size
+        self.files = {}            <span class="tk-c"># name -&gt; File</span>
+        self.frames = {}           <span class="tk-c"># (name, page number) -&gt; Frame</span>
+        self.clock = deque()       <span class="tk-c"># the same keys, in a circle</span>
+        self.hits = self.misses = 0
+
+    <span class="tk-k">def</span> fetch(self, file, number):
+        <span class="tk-s">"""The frame with this page. Reads the page if it is not here."""</span>
+        frame = self.frames.get((file.name, number))
+        <span class="tk-k">if</span> frame:
+            self.hits += 1
+            frame.recent = <span class="tk-k">True</span>
+            <span class="tk-k">return</span> frame
+        self.misses += 1
+        <span class="tk-k">return</span> self.put(file, number, file.disk.load(number))
+
+    <span class="tk-k">def</span> put(self, file, number, page):
+        self.make_room()
+        frame = Frame(file, number, page)
+        self.frames[file.name, number] = frame
+        self.clock.append((file.name, number))
+        <span class="tk-k">return</span> frame
+</code></pre></div>
+<p>A dictionary finds a page by its file and its number. <code>deque</code> is a list from which you can take the first item quickly. Used in a circle, it is the clock: the hand is always at the front.</p>
+<h2 id="step-2-make-room"><span class="step">Step 2</span>Make room</h2>
+<div class="excerpt"><header><span><b>pool.py</b> <span class="do">Add to the class Pool</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="pool.py: Add to the class Pool"><span class="ctx">class Pool:
+    ...
+</span><code data-code>    <span class="tk-k">def</span> make_room(self):
+        <span class="tk-s">"""Let one page go, if the pool is full."""</span>
+        <span class="tk-k">for</span> _ <span class="tk-k">in</span> range(2 * len(self.clock) + 1):
+            <span class="tk-k">if</span> len(self.frames) &lt; self.size:
+                <span class="tk-k">return</span>
+            key = self.clock.popleft()
+            frame = self.frames[key]
+            <span class="tk-k">if</span> frame.pins <span class="tk-k">or</span> frame.recent:
+                frame.recent = <span class="tk-k">False</span>       <span class="tk-c"># a second chance</span>
+                self.clock.append(key)
+            <span class="tk-k">else</span>:
+                self.write_back(frame)
+                <span class="tk-k">del</span> self.frames[key]
+        <span class="tk-k">raise</span> DatabaseError(<span class="tk-s">"53000"</span>, <span class="tk-s">"every page in the pool is in use"</span>)
+
+    <span class="tk-k">def</span> write_back(self, frame):
+        <span class="tk-k">if</span> frame.dirty:
+            frame.file.disk.save(frame.number, frame.page)
+            frame.dirty = <span class="tk-k">False</span>
+
+    <span class="tk-k">def</span> flush(self):
+        <span class="tk-s">"""Write every changed page to its file."""</span>
+        <span class="tk-k">for</span> frame <span class="tk-k">in</span> list(self.frames.values()):
+            self.write_back(frame)
+</code></pre></div>
+<p>Two rounds are always enough. The first round takes away all the marks, and the second one finds a page without a mark. If there is still none, all of them are pinned.</p>
+<h2 id="step-3-files-that-go-through-the-pool"><span class="step">Step 3</span>Files that go through the pool</h2>
+<p>A <code>File</code> has the same three methods as the <code>PageFile</code> from chapter 2. That is why the heap does not have to change.</p>
+<div class="excerpt"><header><span><b>pool.py</b> <span class="do">Add to the end</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="pool.py: Add to the end"><code data-code><span class="tk-k">class</span> File:
+    <span class="tk-s">"""Pages of one file, seen through the pool."""</span>
+
+    <span class="tk-k">def</span> __init__(self, pool, name):
+        self.pool, self.name = pool, name
+        self.disk = PageFile(os.path.join(pool.folder, name))
+        self.count = self.disk.count
+
+    <span class="tk-k">def</span> read(self, n):
+        <span class="tk-s">"""A page to look at now. Do not change it and do not keep it."""</span>
+        <span class="tk-k">return</span> self.pool.fetch(self, n).page
+
+    @contextmanager
+    <span class="tk-k">def</span> change(self, n):
+        frame = self.pool.fetch(self, n)
+        frame.pins += 1
+        <span class="tk-k">try</span>:
+            <span class="tk-k">yield</span> frame.page
+            frame.dirty = <span class="tk-k">True</span>
+        <span class="tk-k">finally</span>:
+            frame.pins -= 1
+
+    <span class="tk-k">def</span> add(self):
+        n, self.count = self.count, self.count + 1
+        self.pool.put(self, n, Page()).dirty = <span class="tk-k">True</span>
+        <span class="tk-k">return</span> n
+</code></pre></div>
+<p><code>finally</code> runs even if something goes wrong inside the <code>with</code> block. Otherwise one error would leave a pin behind, and that page could never leave again.</p>
+<p>A new page is not written at once. It is born dirty, and the pool writes it when it has to. So <code>count</code> may be ahead of the real size of the file.</p>
+<div class="excerpt"><header><span><b>pool.py</b> <span class="do">Add to the class Pool</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="pool.py: Add to the class Pool"><span class="ctx">class Pool:
+    ...
+</span><code data-code>    <span class="tk-k">def</span> open(self, name):
+        <span class="tk-k">if</span> name <span class="tk-k">not</span> <span class="tk-k">in</span> self.files:
+            self.files[name] = File(self, name)
+        <span class="tk-k">return</span> self.files[name]
+
+    <span class="tk-k">def</span> close(self):
+        <span class="tk-s">"""Save everything and let go of the files."""</span>
+        self.flush()
+        <span class="tk-k">for</span> file <span class="tk-k">in</span> self.files.values():
+            file.disk.close()
+        self.files.clear()
+        self.frames.clear()
+        self.clock.clear()
+</code></pre></div>
+<h2 id="see-it-work">See it work</h2>
+<p>This stores 20,000 rows in a pool of 50 pages, although the file needs many more. Save it as <code>try.py</code> and run it:</p>
+<div class="excerpt"><header><span><b>try.py</b> <span class="do">Try it</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="try.py: Try it"><code data-code><span class="tk-k">import</span> tempfile
+
+<span class="tk-k">from</span> heap <span class="tk-k">import</span> Heap
+<span class="tk-k">from</span> pool <span class="tk-k">import</span> Pool
+<span class="tk-k">from</span> values <span class="tk-k">import</span> INTEGER, TEXT, Layout
+
+layout = Layout([INTEGER, TEXT])
+<span class="tk-k">with</span> tempfile.TemporaryDirectory() <span class="tk-k">as</span> folder:
+    pool = Pool(folder, size=50)
+    heap = Heap(pool.open(<span class="tk-s">"orders.db"</span>))
+    <span class="tk-k">for</span> n <span class="tk-k">in</span> range(20_000):
+        heap.insert(layout.encode((n, <span class="tk-s">"some buyer's name"</span>)))
+    <span class="tk-k">assert</span> heap.file.count &gt; 50
+    <span class="tk-k">assert</span> len(pool.frames) == 50
+
+    pool.hits = pool.misses = 0
+    <span class="tk-k">for</span> _ <span class="tk-k">in</span> range(100):
+        heap.read((3, 0))
+    <span class="tk-k">assert</span> (pool.hits, pool.misses) == (99, 1)
+
+    pool.close()                   <span class="tk-c"># and open it again, from the disk</span>
+    pool = Pool(folder, size=50)
+    heap = Heap(pool.open(<span class="tk-s">"orders.db"</span>))
+    numbers = [layout.decode(record)[0] <span class="tk-k">for</span> _, record <span class="tk-k">in</span> heap.scan()]
+    <span class="tk-k">assert</span> numbers == list(range(20_000))
+    pool.close()
+</code></pre></div>
+<p>A hundred looks at the same row cost one trip to the disk.</p>
+<div class="excerpt is-plain"><pre tabindex="0" role="region" aria-label="Terminal"><code data-code>python check.py 3
+</code></pre></div>
+<h2 id="common-traps">Common traps</h2>
+<div class="trap"><p><strong>Keeping a page for later.</strong> Suppose you hold on to a page from <code>read</code>, and the pool lets it go. Somebody else reads it again and changes it, and your copy is out of date without telling you. Take what you need from a page at once, then forget the page.</p></div>
+<div class="trap"><p><strong>Throwing away a dirty page.</strong> The program goes on without an error, and a change has disappeared. You notice much later, when the page is read again. This is why <code>write_back</code> comes before <code>del</code>.</p></div>
+<div class="trap"><p><strong>A pool that never stops looking.</strong> If all frames are pinned, a careless search goes round for ever. Count the steps.</p></div>
+<h2 id="what-if-the-program-is-killed-now">What if the program is killed now?</h2>
+<p>Then every dirty page is lost, because it was only in memory. Some pages may already be on the disk and others not, so the file can be half old and half new. That is a serious hole, and it stays open until chapter 10. Until then, stop the server with Ctrl+C.</p>
+<h2 id="how-postgresql-does-it">How PostgreSQL does it</h2>
+<ul><li><strong>The same clock.</strong> PostgreSQL also goes round with a hand. Its marks are small counters up to 5, so a page that is used often gets several chances.</li><li><strong>Shared by many processes.</strong> Its pool lies in memory that all processes share, with fine locks around every frame. The setting is called <code>shared_buffers</code>.</li><li><strong>Big reads stay in a corner.</strong> When PostgreSQL reads a very large table from start to end, it uses a small ring of frames for that. Otherwise one report would push out all the pages that everybody else needs. The second figure shows the problem. Your pool has no such protection.</li><li><strong>Two shelves.</strong> The operating system keeps its own copies of file pages in memory as well. A page that is missing in the pool often comes from there and not from the disk.</li></ul>
+<h2 id="say-it-out-loud">Say it out loud</h2>
+<div class="qa"><div class="row"><span class="lab">IN:</span><span class="q">What is a dirty page, and why does a buffer pool care?</span></div><div class="row"><span class="lab">OUT:</span><div class="a">It is a page that was changed in memory and not yet written to the disk. The disk still has the old version. When the pool needs its frame for another page, it can simply drop a clean page, since the disk has the same bytes. A dirty one has to be written first, or the change is lost.</div></div></div>
+<h2 id="test-yourself">Test yourself</h2>
+<details><summary>The pool holds 1000 pages, and a query reads a table of 5000 pages twice. How many hits does the second round get?</summary>
+<p>Close to none. By the time the second round starts, the first pages have already been pushed out by the last ones. The pool helps when the same pages are used again soon.</p>
+</details>
+<details><summary>Why is a page pinned while it is being changed?</summary>
+<p>The change may need other pages, and fetching those may force the pool to make room. Without the pin it could throw out the very page you are working on.</p>
+</details>
+<details><summary>What does the mark on a frame mean?</summary>
+<p>That the page was used since the hand last came by. The hand removes the mark. If the page is not used again before the next round, it has to leave.</p>
+</details>
+<div class="done"><p>Does <code>python check.py 3</code> say that all passed? Then this chapter is done. Your progress stays in this browser.</p><button class="btn" type="button" data-finish="03_pool" hidden>Mark as done</button></div>
+</div>
+</article>
+<nav class="pager measure" aria-label="Before and next"><a href="pages.html"><small>&larr; Before</small>Rows in pages</a><a href="sql.html"><small>Next &rarr;</small>Understand SQL</a></nav>
+<footer class="footer">
+<span>An independent guide, not connected to the PostgreSQL project. For learning, not for real data.</span>
+<span><a href="https://github.com/JeyaVardhan-L/Make-your-own-Database/blob/main/LICENSE">MIT license</a> · <a href="https://github.com/JeyaVardhan-L/Make-your-own-Database/issues">Report a mistake</a></span>
+</footer>
+</main>
+<script src="assets/site.js" defer></script>
+<script src="assets/figures.js" defer></script>
+</body>
+</html>

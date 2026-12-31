@@ -1,0 +1,425 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>7. Two tables · Build a database</title>
+<meta name="description" content="Store every fact once, and put the pieces together when somebody asks.">
+<link rel="canonical" href="https://jeyavardhan-l.github.io/Make-your-own-Database/join.html">
+<meta property="og:title" content="7. Two tables · Build a database">
+<meta property="og:description" content="Store every fact once, and put the pieces together when somebody asks.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://jeyavardhan-l.github.io/Make-your-own-Database/join.html">
+<link rel="icon" href="assets/icon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&amp;family=Source+Serif+4:ital,opsz,wght@0,8..60,400;0,8..60,500;0,8..60,600;1,8..60,400&amp;display=swap">
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to the text</a>
+<header class="topbar">
+<a class="brand" href="index.html">Build a database <span>/ field guide</span></a>
+<nav class="nav" aria-label="Main"><a href="index.html">Guide</a><a href="start.html">Start</a><a href="https://github.com/JeyaVardhan-L/Make-your-own-Database">GitHub</a></nav>
+</header>
+<main class="page" id="main">
+<div class="backbar"><a class="backlink" href="index.html#contents">&larr; Contents</a></div>
+<div class="divider">07 &middot; Two tables</div>
+<article>
+<header class="chapter-head"><span class="num">CHAPTER 07</span><h1>Two tables</h1><p class="lede">Store every fact once, and put the pieces together when somebody asks.</p></header>
+<div class="prose">
+<details class="jump"><summary>On this page</summary><ol><li><a href="#two-ways-to-match">Two ways to match</a></li><li><a href="#step-1-two-new-steps">Step 1: two new steps</a></li><li><a href="#step-2-read-the-new-words">Step 2: read the new words</a></li><li><a href="#step-3-filter-early">Step 3: filter early</a></li><li><a href="#step-4-explain-it">Step 4: explain it</a></li><li><a href="#see-it-work">See it work</a></li><li><a href="#common-traps">Common traps</a></li><li><a href="#how-postgresql-does-it">How PostgreSQL does it</a></li><li><a href="#say-it-out-loud">Say it out loud</a></li><li><a href="#test-yourself">Test yourself</a></li></ol></details>
+<p>Rain Trio has to move to a bigger hall. The hall is written next to every single order, so somebody changes two hundred rows and misses three. On the evening, a few people stand in front of the wrong door.</p>
+<p>The mistake was made much earlier. The hall belongs to the concert and not to the order. So concerts get a table of their own, and an order only stores the number of its concert. Now the hall is written down once.</p>
+<p>That leaves a new problem. “Who comes to the Harbour Hall tonight?” needs both tables. Rows that belong together have to find each other. This is called a <em>join</em>.</p>
+<div class="excerpt is-plain"><pre tabindex="0" role="region" aria-label="Terminal"><code data-code>SELECT o.buyer, c.hall
+FROM orders o JOIN concerts c ON o.concert_id = c.id;
+</code></pre></div>
+<h2 id="two-ways-to-match">Two ways to match</h2>
+<p>The simplest way is to take every order and compare it with every concert. It is called a <em>nested loop</em>, because it is one loop inside another. It works with any condition. With 200 concerts and 20,000 orders it makes four million comparisons.</p>
+<p>If the condition is an equality, there is a much better way. Put all concerts into a dictionary, with the number as the key. Then go through the orders once and look each one up. This is a <em>hash join</em>.</p>
+<figure class="fig" id="match"><span class="fig-label">FIG_014</span><div class="fig-body" data-fig="match"><noscript>This figure needs JavaScript.</noscript></div><figcaption><b>Find the partner</b> Let both methods join the same rows and compare how much work they do.</figcaption></figure>
+<p>A hash join has two parts. In the first it reads one side completely and needs memory for it. In the second it passes the other side through, one row at a time. So it is best to put the smaller table into the dictionary.</p>
+<h2 id="step-1-two-new-steps"><span class="step">Step 1</span>Two new steps</h2>
+<p>A joined row is simply the values of both rows, one after the other.</p>
+<div class="excerpt"><header><span><b>nodes.py</b> <span class="do">Add to the end</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="nodes.py: Add to the end"><code data-code><span class="tk-k">class</span> NestedLoop(Node):
+    <span class="tk-s">"""Compare every row on the left with every row on the right."""</span>
+
+    <span class="tk-k">def</span> __init__(self, source, right, test, outer=<span class="tk-k">False</span>):
+        self.source, self.right = source, right
+        self.columns = source.columns + right.columns
+        self.test, self.outer = test, outer
+
+    <span class="tk-k">def</span> rows(self):
+        inner = list(self.right.rows())
+        nobody = (<span class="tk-k">None</span>,) * len(self.right.columns)
+        <span class="tk-k">for</span> left <span class="tk-k">in</span> self.source.rows():
+            alone = <span class="tk-k">True</span>
+            <span class="tk-k">for</span> right <span class="tk-k">in</span> inner:
+                row = left + right
+                <span class="tk-k">if</span> self.test <span class="tk-k">is</span> <span class="tk-k">None</span> <span class="tk-k">or</span> self.test(row) <span class="tk-k">is</span> <span class="tk-k">True</span>:
+                    alone = <span class="tk-k">False</span>
+                    <span class="tk-k">yield</span> row
+            <span class="tk-k">if</span> alone <span class="tk-k">and</span> self.outer:
+                <span class="tk-k">yield</span> left + nobody
+
+
+<span class="tk-k">class</span> HashJoin(Node):
+    <span class="tk-s">"""Look up the partners in a dictionary. Needs an equality."""</span>
+
+    <span class="tk-k">def</span> __init__(self, source, right, keys, test, outer=<span class="tk-k">False</span>):
+        self.source, self.right = source, right
+        self.columns = source.columns + right.columns
+        self.keys, self.test, self.outer = keys, test, outer
+
+    <span class="tk-k">def</span> rows(self):
+        partners = {}
+        <span class="tk-k">for</span> right <span class="tk-k">in</span> self.right.rows():
+            key = tuple([b(right) <span class="tk-k">for</span> _, b <span class="tk-k">in</span> self.keys])
+            <span class="tk-k">if</span> <span class="tk-k">None</span> <span class="tk-k">not</span> <span class="tk-k">in</span> key:            <span class="tk-c"># NULL is equal to nothing</span>
+                partners.setdefault(key, []).append(right)
+        nobody = (<span class="tk-k">None</span>,) * len(self.right.columns)
+        <span class="tk-k">for</span> left <span class="tk-k">in</span> self.source.rows():
+            alone = <span class="tk-k">True</span>
+            <span class="tk-k">for</span> right <span class="tk-k">in</span> partners.get(
+                    tuple([a(left) <span class="tk-k">for</span> a, _ <span class="tk-k">in</span> self.keys]), ()):
+                row = left + right
+                <span class="tk-k">if</span> self.test <span class="tk-k">is</span> <span class="tk-k">None</span> <span class="tk-k">or</span> self.test(row) <span class="tk-k">is</span> <span class="tk-k">True</span>:
+                    alone = <span class="tk-k">False</span>
+                    <span class="tk-k">yield</span> row
+            <span class="tk-k">if</span> alone <span class="tk-k">and</span> self.outer:
+                <span class="tk-k">yield</span> left + nobody
+</code></pre></div>
+<p>What is <code>outer</code> for? An ordinary join drops rows without a partner. A concert that nobody has booked would be missing from the report, although that is exactly the one the owner should hear about. A <code>LEFT JOIN</code> keeps every row of the left table and fills the right side with NULL if there is no partner.</p>
+<h2 id="step-2-read-the-new-words"><span class="step">Step 2</span>Read the new words</h2>
+<div class="excerpt"><header><span><b>sql.py</b> <span class="do">Replace From</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="sql.py: Replace From"><code data-code><span class="tk-k">class</span> From(NamedTuple):
+    <span class="tk-s">"""A table in a query, and how it is joined to those before it."""</span>
+    table: str
+    alias: str
+    args: tuple = <span class="tk-k">None</span>             <span class="tk-c"># for generate_series(1, 10)</span>
+    left: bool = <span class="tk-k">False</span>             <span class="tk-c"># LEFT JOIN</span>
+    on: object = <span class="tk-k">None</span>
+</code></pre></div>
+<div class="excerpt"><header><span><b>sql.py</b> <span class="do">Replace Parser.tables</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="sql.py: Replace Parser.tables"><code data-code>    <span class="tk-k">def</span> tables(self):
+        found = [self.source()]
+        <span class="tk-k">while</span> <span class="tk-k">True</span>:
+            <span class="tk-k">if</span> self.accept(<span class="tk-s">","</span>):
+                found.append(self.source())
+            <span class="tk-k">elif</span> self.accept(<span class="tk-s">"cross"</span>):
+                self.expect(<span class="tk-s">"join"</span>)
+                found.append(self.source())
+            <span class="tk-k">elif</span> self.next_is(<span class="tk-s">"join"</span>, <span class="tk-s">"inner"</span>, <span class="tk-s">"left"</span>):
+                left = self.accept(<span class="tk-s">"inner"</span>, <span class="tk-s">"left"</span>) == <span class="tk-s">"left"</span>
+                <span class="tk-k">if</span> left:
+                    self.accept(<span class="tk-s">"outer"</span>)
+                self.expect(<span class="tk-s">"join"</span>)
+                source = self.source()
+                self.expect(<span class="tk-s">"on"</span>)
+                found.append(source._replace(
+                    left=left, on=self.expression()))
+            <span class="tk-k">else</span>:
+                <span class="tk-k">break</span>
+        names = [source.alias <span class="tk-k">for</span> source <span class="tk-k">in</span> found]
+        <span class="tk-k">for</span> name <span class="tk-k">in</span> names:
+            <span class="tk-k">if</span> names.count(name) &gt; 1:
+                <span class="tk-k">raise</span> DatabaseError(<span class="tk-s">"42712"</span>, <span class="tk-s">f'</span><span class="tk-s">table name "</span>{name}<span class="tk-s">" </span><span class="tk-s">'</span>
+                                    <span class="tk-s">"specified more than once"</span>)
+        <span class="tk-k">return</span> found
+</code></pre></div>
+<p>A comma between two tables is the old way to write a join. The condition then stands in <code>WHERE</code>. For the planner that makes no difference, as you will see.</p>
+<p>With two tables, people also want <code>SELECT c.*</code>, and a wrong table name deserves its own message:</p>
+<div class="excerpt"><header><span><b>sql.py</b> <span class="do">Replace Parser.value</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="sql.py: Replace Parser.value"><code data-code>    <span class="tk-k">def</span> value(self):
+        token = self.tokens[self.at]
+        <span class="tk-k">if</span> token.kind == <span class="tk-s">"number"</span>:
+            self.at += 1
+            <span class="tk-k">return</span> self.number(token.value)
+        <span class="tk-k">if</span> token.kind == <span class="tk-s">"text"</span>:
+            self.at += 1
+            <span class="tk-k">return</span> Constant(token.value, UNKNOWN)
+        <span class="tk-k">if</span> self.accept(<span class="tk-s">"null"</span>):
+            <span class="tk-k">return</span> NULL
+        <span class="tk-k">if</span> word := self.accept(<span class="tk-s">"true"</span>, <span class="tk-s">"false"</span>):
+            <span class="tk-k">return</span> Constant(word == <span class="tk-s">"true"</span>, BOOLEAN)
+        <span class="tk-k">if</span> self.accept(<span class="tk-s">"not"</span>):
+            <span class="tk-k">return</span> Call(<span class="tk-s">"not"</span>, (self.expression(3),))
+        <span class="tk-k">if</span> self.accept(<span class="tk-s">"-"</span>):
+            <span class="tk-k">return</span> Call(<span class="tk-s">"minus"</span>, (self.expression(10),))
+        <span class="tk-k">if</span> self.accept(<span class="tk-s">"("</span>):
+            tree = self.expression()
+            self.expect(<span class="tk-s">")"</span>)
+            <span class="tk-k">return</span> tree
+        name = self.name()
+        <span class="tk-k">if</span> self.accept(<span class="tk-s">"("</span>):
+            <span class="tk-k">return</span> Call(name, self.arguments())
+        <span class="tk-k">if</span> self.accept(<span class="tk-s">"."</span>):
+            <span class="tk-k">return</span> Star(name) <span class="tk-k">if</span> self.accept(<span class="tk-s">"*"</span>) <span class="tk-k">else</span> Column(
+                self.name(), name)
+        <span class="tk-k">return</span> Column(name)
+</code></pre></div>
+<div class="excerpt"><header><span><b>expressions.py</b> <span class="do">Replace Compiler.compile_column</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="expressions.py: Replace Compiler.compile_column"><code data-code>    <span class="tk-k">def</span> compile_column(self, tree):
+        found = [i <span class="tk-k">for</span> i, column <span class="tk-k">in</span> enumerate(self.columns)
+                 <span class="tk-k">if</span> column.name == tree.name
+                 <span class="tk-k">and</span> tree.table <span class="tk-k">in</span> (<span class="tk-k">None</span>, column.table)]
+        <span class="tk-k">if</span> <span class="tk-k">not</span> found:
+            <span class="tk-k">if</span> tree.table <span class="tk-k">and</span> tree.table <span class="tk-k">not</span> <span class="tk-k">in</span> [
+                    column.table <span class="tk-k">for</span> column <span class="tk-k">in</span> self.columns]:
+                <span class="tk-k">raise</span> DatabaseError(<span class="tk-s">"42P01"</span>, <span class="tk-s">"missing FROM-clause entry for "</span>
+                                    <span class="tk-s">f'</span><span class="tk-s">table "</span>{tree.table}<span class="tk-s">"</span><span class="tk-s">'</span>)
+            <span class="tk-k">raise</span> DatabaseError(
+                <span class="tk-s">"42703"</span>, <span class="tk-s">f'</span><span class="tk-s">column "</span>{tree.name}<span class="tk-s">" does not exist</span><span class="tk-s">'</span>)
+        <span class="tk-k">if</span> len(found) &gt; 1:
+            <span class="tk-k">raise</span> DatabaseError(
+                <span class="tk-s">"42702"</span>, <span class="tk-s">f'</span><span class="tk-s">column reference "</span>{tree.name}<span class="tk-s">" is ambiguous</span><span class="tk-s">'</span>)
+        <span class="tk-k">return</span> Typed(operator.itemgetter(found[0]),
+                     self.columns[found[0]].type)
+</code></pre></div>
+<div class="excerpt"><header><span><b>planner.py</b> <span class="do">Replace expand</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="planner.py: Replace expand"><code data-code><span class="tk-k">def</span> expand(items, columns):
+    <span class="tk-s">"""Replace * by the columns it stands for."""</span>
+    found = []
+    <span class="tk-k">for</span> item <span class="tk-k">in</span> items:
+        <span class="tk-k">if</span> isinstance(item.tree, Star):
+            name = item.tree.table
+            <span class="tk-k">if</span> name <span class="tk-k">and</span> name <span class="tk-k">not</span> <span class="tk-k">in</span> [column.table <span class="tk-k">for</span> column <span class="tk-k">in</span> columns]:
+                <span class="tk-k">raise</span> DatabaseError(<span class="tk-s">"42P01"</span>, <span class="tk-s">"missing FROM-clause entry for "</span>
+                                    <span class="tk-s">f'</span><span class="tk-s">table "</span>{name}<span class="tk-s">"</span><span class="tk-s">'</span>)
+            found += [Item(Column(c.name, c.table), c.name)
+                      <span class="tk-k">for</span> c <span class="tk-k">in</span> columns
+                      <span class="tk-k">if</span> <span class="tk-k">not</span> c.hidden <span class="tk-k">and</span> name <span class="tk-k">in</span> (<span class="tk-k">None</span>, c.table)]
+        <span class="tk-k">else</span>:
+            found.append(item)
+    <span class="tk-k">if</span> <span class="tk-k">not</span> found:
+        <span class="tk-k">raise</span> DatabaseError(<span class="tk-s">"42601"</span>, <span class="tk-s">"SELECT * needs a table"</span>)
+    <span class="tk-k">return</span> found
+</code></pre></div>
+<h2 id="step-3-filter-early"><span class="step">Step 3</span>Filter early</h2>
+<p>Take this query:</p>
+<div class="excerpt is-plain"><pre tabindex="0" role="region" aria-label="Terminal"><code data-code>SELECT o.buyer FROM orders o, concerts c
+WHERE o.concert_id = c.id AND c.hall = 'Harbour Hall' AND o.price &gt; 4000;
+</code></pre></div>
+<p>It has three conditions. One is about both tables. The other two need only one table each, and they can be checked <em>before</em> the join. Then fewer rows have to be matched, and an index may help. Moving conditions down like this is one of the most useful things a planner does.</p>
+<figure class="fig" id="early"><span class="fig-label">FIG_015</span><div class="fig-body" data-fig="early"><noscript>This figure needs JavaScript.</noscript></div><figcaption><b>Filter first</b> Move the filters below the join and see how many rows still have to meet.</figcaption></figure>
+<p>So the planner has to know which tables each condition needs. It turns every column into its position among all columns, and from the position it can tell the table.</p>
+<div class="excerpt"><header><span><b>planner.py</b> <span class="do">Replace Planner.read</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="planner.py: Replace Planner.read"><code data-code>    <span class="tk-k">def</span> read(self, select):
+        <span class="tk-s">"""The rows of the tables that satisfy WHERE."""</span>
+        <span class="tk-k">if</span> any(is_aggregate(part) <span class="tk-k">for</span> part <span class="tk-k">in</span> parts(select.where)):
+            <span class="tk-k">raise</span> DatabaseError(<span class="tk-s">"42803"</span>, <span class="tk-s">"aggregate functions are not "</span>
+                                <span class="tk-s">"allowed in WHERE"</span>)
+        <span class="tk-k">if</span> <span class="tk-k">not</span> select.tables:
+            <span class="tk-k">return</span> self.filter(OneRow(), split_and(select.where))
+        sources = [self.columns(source) <span class="tk-k">for</span> source <span class="tk-k">in</span> select.tables]
+        self.all_columns = [c <span class="tk-k">for</span> columns <span class="tk-k">in</span> sources <span class="tk-k">for</span> c <span class="tk-k">in</span> columns]
+        todo = split_and(select.where)
+        <span class="tk-k">for</span> source <span class="tk-k">in</span> select.tables:
+            <span class="tk-k">if</span> source.on <span class="tk-k">and</span> <span class="tk-k">not</span> source.left:
+                todo += split_and(source.on)       <span class="tk-c"># the same as in WHERE</span>
+        late = {source.alias <span class="tk-k">for</span> source <span class="tk-k">in</span> select.tables <span class="tk-k">if</span> source.left}
+        node, seen = <span class="tk-k">None</span>, set()
+        <span class="tk-k">for</span> source <span class="tk-k">in</span> select.tables:
+            seen.add(source.alias)
+            <span class="tk-k">if</span> source.left:
+                node = self.join(node, source, split_and(source.on), <span class="tk-k">True</span>)
+            <span class="tk-k">else</span>:
+                ready = [t <span class="tk-k">for</span> t <span class="tk-k">in</span> todo
+                         <span class="tk-k">if</span> self.needs(t) &lt;= seen <span class="tk-k">and</span> <span class="tk-k">not</span> self.needs(t) &amp; late]
+                todo = [t <span class="tk-k">for</span> t <span class="tk-k">in</span> todo <span class="tk-k">if</span> t <span class="tk-k">not</span> <span class="tk-k">in</span> ready]
+                node = self.join(node, source, ready, <span class="tk-k">False</span>)
+        <span class="tk-k">return</span> self.filter(node, todo)
+
+    <span class="tk-k">def</span> columns(self, source):
+        <span class="tk-k">if</span> source.args <span class="tk-k">is</span> <span class="tk-k">not</span> <span class="tk-k">None</span>:
+            <span class="tk-k">return</span> Series(source).columns
+        <span class="tk-k">return</span> self.catalog.table(source.table).columns(source.alias)
+
+    <span class="tk-k">def</span> needs(self, tree):
+        <span class="tk-s">"""The names of the tables that an expression uses."""</span>
+        compiler = Compiler(self.all_columns)
+        <span class="tk-k">return</span> {self.all_columns[compiler.slot(part).index].table
+                <span class="tk-k">for</span> part <span class="tk-k">in</span> parts(tree) <span class="tk-k">if</span> isinstance(part, Column)}
+
+    <span class="tk-k">def</span> filter(self, node, conditions):
+        <span class="tk-k">if</span> <span class="tk-k">not</span> conditions:
+            <span class="tk-k">return</span> node
+        tree = and_all(conditions)
+        node = Filter(node, Compiler(node.columns).condition(tree, <span class="tk-s">"WHERE"</span>))
+        node.text = show(tree)
+        <span class="tk-k">return</span> node
+
+    <span class="tk-k">def</span> join(self, node, source, conditions, outer):
+        <span class="tk-s">"""Add one table to the rows found so far."""</span>
+        own = [t <span class="tk-k">for</span> t <span class="tk-k">in</span> conditions <span class="tk-k">if</span> self.needs(t) &lt;= {source.alias}]
+        right = self.filter(self.scan(source, own), own)
+        rest = [t <span class="tk-k">for</span> t <span class="tk-k">in</span> conditions <span class="tk-k">if</span> t <span class="tk-k">not</span> <span class="tk-k">in</span> own]
+        <span class="tk-k">if</span> node <span class="tk-k">is</span> <span class="tk-k">None</span>:
+            <span class="tk-k">return</span> right
+        columns = node.columns + right.columns
+        keys, others = [], []
+        <span class="tk-k">for</span> tree <span class="tk-k">in</span> rest:
+            pair = self.key_pair(tree, node, right)
+            <span class="tk-k">if</span> pair:
+                keys.append(pair)
+            <span class="tk-k">else</span>:
+                others.append(tree)
+        test = and_all(others) <span class="tk-k">and</span> Compiler(columns).condition(
+            and_all(others), <span class="tk-s">"JOIN/ON"</span>)
+        <span class="tk-k">if</span> keys:
+            join = HashJoin(node, right, keys, test, outer)
+        <span class="tk-k">else</span>:
+            join = NestedLoop(node, right, test, outer)
+        join.text = show(and_all(rest)) <span class="tk-k">if</span> rest <span class="tk-k">else</span> <span class="tk-s">""</span>
+        <span class="tk-k">return</span> join
+
+    <span class="tk-k">def</span> key_pair(self, tree, left, right):
+        <span class="tk-s">"""For a.x = b.y: one function for each side."""</span>
+        <span class="tk-k">if</span> <span class="tk-k">not</span> isinstance(tree, Call) <span class="tk-k">or</span> tree.name != <span class="tk-s">"="</span>:
+            <span class="tk-k">return</span> <span class="tk-k">None</span>
+        a, b = tree.args
+        names = {column.table <span class="tk-k">for</span> column <span class="tk-k">in</span> right.columns}
+        <span class="tk-k">if</span> self.needs(a) <span class="tk-k">and</span> self.needs(a) &lt;= names:
+            a, b = b, a
+        <span class="tk-k">if</span> <span class="tk-k">not</span> self.needs(b) <span class="tk-k">or</span> <span class="tk-k">not</span> self.needs(b) &lt;= names <span class="tk-k">or</span> (
+                <span class="tk-k">not</span> self.needs(a) <span class="tk-k">or</span> self.needs(a) &amp; names):
+            <span class="tk-k">return</span> <span class="tk-k">None</span>
+        compiler = Compiler(left.columns)
+        a, b = compiler.alike(<span class="tk-s">"="</span>, [compiler.compile(a),
+                                    Compiler(right.columns).compile(b)])
+        <span class="tk-k">return</span> a.run, b.run
+</code></pre></div>
+<p>Why does a <code>LEFT JOIN</code> get special treatment? Its condition only decides who is a partner. It never removes a row of the left table. If the condition were moved into <code>WHERE</code>, the concerts without orders would disappear again.</p>
+<p>The same holds the other way round. A condition from <code>WHERE</code> on the right table of a <code>LEFT JOIN</code> has to wait until the join is done, because only then is it clear which rows have no partner. These are the conditions that touch <code>late</code>, and the last line of <code>read</code> checks them.</p>
+<p>A table can now also be a series, so <code>scan</code> gets one more case:</p>
+<div class="excerpt"><header><span><b>planner.py</b> <span class="do">Replace Planner.scan</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="planner.py: Replace Planner.scan"><code data-code>    <span class="tk-k">def</span> scan(self, source, conditions):
+        <span class="tk-s">"""Take the index that fits best, or read the whole table."""</span>
+        <span class="tk-k">if</span> source.args <span class="tk-k">is</span> <span class="tk-k">not</span> <span class="tk-k">None</span>:
+            <span class="tk-k">return</span> Series(source)
+        table = self.catalog.table(source.table)
+        found = list(comparisons(conditions, table.columns(source.alias)))
+        best = <span class="tk-k">None</span>
+        <span class="tk-k">for</span> index <span class="tk-k">in</span> table.indexes:
+            low, high, used = stretch(index, found)
+            <span class="tk-k">if</span> used <span class="tk-k">and</span> (best <span class="tk-k">is</span> <span class="tk-k">None</span> <span class="tk-k">or</span> used &gt; best[0]):
+                best = used, index, low, high
+        <span class="tk-k">if</span> best:
+            <span class="tk-k">return</span> IndexScan(table, source.alias, *best[1:])
+        <span class="tk-k">return</span> TableScan(table, source.alias)
+</code></pre></div>
+<div class="excerpt"><header><span><b>planner.py</b> <span class="do">Add to the imports</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="planner.py: Add to the imports"><code data-code><span class="tk-k">from</span> nodes <span class="tk-k">import</span> HashJoin, NestedLoop
+</code></pre></div>
+<div class="excerpt"><header><span><b>planner.py</b> <span class="do">Add to the end</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="planner.py: Add to the end"><code data-code><span class="tk-k">def</span> and_all(conditions):
+    <span class="tk-s">"""The opposite of split_and."""</span>
+    tree = <span class="tk-k">None</span>
+    <span class="tk-k">for</span> part <span class="tk-k">in</span> conditions:
+        tree = part <span class="tk-k">if</span> tree <span class="tk-k">is</span> <span class="tk-k">None</span> <span class="tk-k">else</span> Call(<span class="tk-s">"and"</span>, (tree, part))
+    <span class="tk-k">return</span> tree
+</code></pre></div>
+<p><code>SELECT *</code> should show the columns in the order in which the tables were written, so <code>select</code> uses the complete list:</p>
+<div class="excerpt"><header><span><b>planner.py</b> <span class="do">Replace Planner.select</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="planner.py: Replace Planner.select"><code data-code>    <span class="tk-k">def</span> select(self, select):
+        <span class="tk-s">"""Give the top step and the names and types of the result."""</span>
+        self.all_columns = []
+        node = self.read(select)
+        items = expand(select.items, self.all_columns)
+        order = [entry._replace(tree=self.meant(entry.tree, items))
+                 <span class="tk-k">for</span> entry <span class="tk-k">in</span> select.order]
+        calls = [part <span class="tk-k">for</span> tree <span class="tk-k">in</span> [item.tree <span class="tk-k">for</span> item <span class="tk-k">in</span> items]
+                 + [entry.tree <span class="tk-k">for</span> entry <span class="tk-k">in</span> order] + [select.having]
+                 <span class="tk-k">for</span> part <span class="tk-k">in</span> parts(tree) <span class="tk-k">if</span> is_aggregate(part)]
+        <span class="tk-k">if</span> select.groups <span class="tk-k">or</span> select.having <span class="tk-k">or</span> calls:
+            node, replace = self.group(select, node, items, calls)
+            items = [Item(replace(item.tree), item.name) <span class="tk-k">for</span> item <span class="tk-k">in</span> items]
+            order = [entry._replace(tree=replace(entry.tree))
+                     <span class="tk-k">for</span> entry <span class="tk-k">in</span> order]
+        <span class="tk-k">return</span> self.finish(select, node, items, order)
+</code></pre></div>
+<h2 id="step-4-explain-it"><span class="step">Step 4</span>Explain it</h2>
+<p>A join has two steps below it, so a plan is a real tree now.</p>
+<div class="excerpt"><header><span><b>explain.py</b> <span class="do">Replace the whole file</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="explain.py: Replace the whole file"><code data-code><span class="tk-s">"""EXPLAIN: a plan as text."""</span>
+<span class="tk-k">from</span> nodes <span class="tk-k">import</span> Filter, HashJoin, IndexScan, NestedLoop, TableScan
+
+
+<span class="tk-k">def</span> label(node):
+    <span class="tk-k">if</span> isinstance(node, TableScan):
+        <span class="tk-k">return</span> <span class="tk-s">f"</span><span class="tk-s">Table scan on </span>{node.table.name}<span class="tk-s">"</span>
+    <span class="tk-k">if</span> isinstance(node, IndexScan):
+        <span class="tk-k">return</span> <span class="tk-s">f"</span><span class="tk-s">Index scan on </span>{node.table.name}<span class="tk-s"> using </span>{node.index.name}<span class="tk-s">"</span>
+    <span class="tk-k">if</span> isinstance(node, Filter):
+        <span class="tk-k">return</span> <span class="tk-s">f"</span><span class="tk-s">Filter: </span>{node.text}<span class="tk-s">"</span>
+    <span class="tk-k">if</span> isinstance(node, (HashJoin, NestedLoop)):
+        name = <span class="tk-s">"Hash join"</span> <span class="tk-k">if</span> isinstance(node, HashJoin) <span class="tk-k">else</span> <span class="tk-s">"Nested loop"</span>
+        <span class="tk-k">return</span> (<span class="tk-s">f"</span>{name}{<span class="tk-s">' (left)'</span> <span class="tk-k">if</span> node.outer <span class="tk-k">else</span> <span class="tk-s">''</span>}<span class="tk-s">"</span>
+                <span class="tk-s">f"</span>{<span class="tk-s">': '</span> <span class="tk-k">if</span> node.text <span class="tk-k">else</span> <span class="tk-s">''</span>}{node.text}<span class="tk-s">"</span>)
+    <span class="tk-k">return</span> type(node).__name__
+
+
+<span class="tk-k">def</span> explain(node, depth=0):
+    <span class="tk-k">yield</span> <span class="tk-s">"   "</span> * depth + (<span class="tk-s">"-&gt; "</span> <span class="tk-k">if</span> depth <span class="tk-k">else</span> <span class="tk-s">""</span>) + label(node)
+    <span class="tk-k">for</span> child <span class="tk-k">in</span> (node.source, node.right):
+        <span class="tk-k">if</span> child:
+            <span class="tk-k">yield</span> <span class="tk-k">from</span> explain(child, depth + 1)
+</code></pre></div>
+<h2 id="see-it-work">See it work</h2>
+<div class="excerpt is-plain"><pre tabindex="0" role="region" aria-label="Terminal"><code data-code>nightowl=&gt; CREATE TABLE concerts (id integer PRIMARY KEY, band text, hall text);
+CREATE TABLE
+nightowl=&gt; CREATE TABLE tickets (id integer PRIMARY KEY, concert_id integer, buyer text, price integer);
+CREATE TABLE
+nightowl=&gt; INSERT INTO concerts VALUES (1, 'Rain Trio', 'Harbour Hall'), (2, 'Low Tide', 'Old Cinema'), (3, 'Brass Night', 'Harbour Hall');
+INSERT 0 3
+nightowl=&gt; INSERT INTO tickets VALUES (1, 1, 'Ana', 4500), (2, 2, 'Bo', 3200), (3, 1, 'Cy', 4500), (4, 2, 'Ana', 3200);
+INSERT 0 4
+nightowl=&gt; SELECT t.buyer, c.band FROM tickets t JOIN concerts c ON t.concert_id = c.id WHERE c.hall = 'Harbour Hall' ORDER BY t.id;
+ buyer |   band
+-------+-----------
+ Ana   | Rain Trio
+ Cy    | Rain Trio
+(2 rows)
+
+nightowl=&gt; SELECT c.band, count(t.id) AS sold FROM concerts c LEFT JOIN tickets t ON t.concert_id = c.id GROUP BY c.band ORDER BY sold DESC, c.band;
+    band     | sold
+-------------+------
+ Low Tide    |    2
+ Rain Trio   |    2
+ Brass Night |    0
+(3 rows)
+
+nightowl=&gt; EXPLAIN SELECT t.buyer, c.band FROM tickets t JOIN concerts c ON t.concert_id = c.id WHERE c.hall = 'Harbour Hall';
+                QUERY PLAN
+------------------------------------------
+ Project
+    -&gt; Hash join: t.concert_id = c.id
+       -&gt; Table scan on tickets
+       -&gt; Filter: c.hall = 'Harbour Hall'
+          -&gt; Table scan on concerts
+(5 rows)
+</code></pre></div>
+<p>Brass Night has sold nothing, and it is in the list. <code>count(t.id)</code> gives 0 there, because it does not count NULL. <code>count(*)</code> would count the row itself and say 1.</p>
+<div class="excerpt is-plain"><pre tabindex="0" role="region" aria-label="Terminal"><code data-code>python check.py 7
+</code></pre></div>
+<h2 id="common-traps">Common traps</h2>
+<div class="trap"><p><strong>A forgotten condition.</strong> <code>FROM orders, concerts</code> without a condition pairs every row with every row. With 20,000 orders and 200 concerts, that is four million rows. If a query runs for ever, look for this first.</p></div>
+<div class="trap"><p><strong><code>WHERE</code> ruins a <code>LEFT JOIN</code>.</strong> With <code>LEFT JOIN ... WHERE t.price &gt; 0</code>, rows without a partner are gone again, because NULL is not greater than 0. A condition on the right table belongs into <code>ON</code>.</p></div>
+<div class="trap"><p><strong>NULL as a key.</strong> Two missing concert numbers are not a match. In Python <code>None == None</code> is true, so a hash join has to leave them out by itself.</p></div>
+<h2 id="how-postgresql-does-it">How PostgreSQL does it</h2>
+<ul><li><strong>A third way.</strong> If both sides are sorted already, PostgreSQL can run through them in parallel like the two halves of a zip. That is a <em>merge join</em>. You could add it as another step.</li><li><strong>Hashing with little memory.</strong> If the smaller side does not fit into memory, PostgreSQL splits both sides into parts by their hash value, writes them to temporary files and joins them part by part. Yours needs the memory.</li><li><strong>More kinds of joins.</strong> <code>RIGHT JOIN</code>, <code>FULL JOIN</code>, <code>USING</code> and subqueries are missing in your database.</li><li><strong>Moving conditions down.</strong> PostgreSQL does it by the same rules, and it has many more of them.</li></ul>
+<h2 id="say-it-out-loud">Say it out loud</h2>
+<div class="qa"><div class="row"><span class="lab">IN:</span><span class="q">When would you choose a nested loop, and when a hash join?</span></div><div class="row"><span class="lab">OUT:</span><div class="a">A hash join is good for equality when many rows have to be matched. It reads each side once, but it needs memory for one of them. A nested loop works with any condition, for example a range. It is also the better choice when one side has very few rows, above all if the other side has an index to look them up.</div></div></div>
+<h2 id="test-yourself">Test yourself</h2>
+<details><summary>Table A has 1,000 rows and table B has 50. How many comparisons does a nested loop make? How many rows does a hash join read?</summary>
+<p>The nested loop makes 50,000 comparisons. The hash join reads 1,050 rows: 50 to fill the dictionary and 1,000 to look up.</p>
+</details>
+<details><summary>Can a condition from &lt;code&gt;ON&lt;/code&gt; always be moved to &lt;code&gt;WHERE&lt;/code&gt;?</summary>
+<p>For an ordinary join, yes. For a <code>LEFT JOIN</code>, no. In <code>ON</code> it decides which rows are partners, and in <code>WHERE</code> it removes rows from the result.</p>
+</details>
+<details><summary>Why is it better to put the smaller table into the dictionary?</summary>
+<p>The dictionary has to stay in memory during the whole join. The other table passes through row by row and needs hardly any memory.</p>
+</details>
+<div class="done"><p>Does <code>python check.py 7</code> say that all passed? Then this chapter is done. Your progress stays in this browser.</p><button class="btn" type="button" data-finish="07_join" hidden>Mark as done</button></div>
+</div>
+</article>
+<nav class="pager measure" aria-label="Before and next"><a href="btree.html"><small>&larr; Before</small>Find one row fast</a><a href="plan.html"><small>Next &rarr;</small>Choose the best way</a></nav>
+<footer class="footer">
+<span>An independent guide, not connected to the PostgreSQL project. For learning, not for real data.</span>
+<span><a href="https://github.com/JeyaVardhan-L/Make-your-own-Database/blob/main/LICENSE">MIT license</a> · <a href="https://github.com/JeyaVardhan-L/Make-your-own-Database/issues">Report a mistake</a></span>
+</footer>
+</main>
+<script src="assets/site.js" defer></script>
+<script src="assets/figures.js" defer></script>
+</body>
+</html>

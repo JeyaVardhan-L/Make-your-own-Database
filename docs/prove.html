@@ -1,0 +1,414 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>17. Prove it · Build a database</title>
+<meta name="description" content="Measure your database, find what holds it up, repair it, and put it next to PostgreSQL.">
+<link rel="canonical" href="https://jeyavardhan-l.github.io/Make-your-own-Database/prove.html">
+<meta property="og:title" content="17. Prove it · Build a database">
+<meta property="og:description" content="Measure your database, find what holds it up, repair it, and put it next to PostgreSQL.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://jeyavardhan-l.github.io/Make-your-own-Database/prove.html">
+<link rel="icon" href="assets/icon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&amp;family=Source+Serif+4:ital,opsz,wght@0,8..60,400;0,8..60,500;0,8..60,600;1,8..60,400&amp;display=swap">
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to the text</a>
+<header class="topbar">
+<a class="brand" href="index.html">Build a database <span>/ field guide</span></a>
+<nav class="nav" aria-label="Main"><a href="index.html">Guide</a><a href="start.html">Start</a><a href="https://github.com/JeyaVardhan-L/Make-your-own-Database">GitHub</a></nav>
+</header>
+<main class="page" id="main">
+<div class="backbar"><a class="backlink" href="index.html#contents">&larr; Contents</a></div>
+<div class="divider">17 &middot; Prove it</div>
+<article>
+<header class="chapter-head"><span class="num">CHAPTER 17</span><h1>Prove it</h1><p class="lede">Measure your database, find what holds it up, repair it, and put it next to PostgreSQL.</p></header>
+<div class="prose">
+<details class="jump"><summary>On this page</summary><ol><li><a href="#step-1-a-program-that-measures">Step 1: a program that measures</a></li><li><a href="#step-2-the-first-result">Step 2: the first result</a></li><li><a href="#step-3-where-does-the-time-go">Step 3: where does the time go?</a></li><li><a href="#step-4-one-trip-for-everybody">Step 4: one trip for everybody</a></li><li><a href="#step-5-measure-again">Step 5: measure again</a></li><li><a href="#step-6-next-to-postgresql">Step 6: next to PostgreSQL</a></li><li><a href="#see-it-work">See it work</a></li><li><a href="#common-traps">Common traps</a></li><li><a href="#how-postgresql-does-it">How PostgreSQL does it</a></li><li><a href="#say-it-out-loud">Say it out loud</a></li><li><a href="#test-yourself">Test yourself</a></li><li><a href="#what-you-have-built">What you have built</a></li></ol></details>
+<p>Nightowl’s shop runs on your database now. Then the owner of the concert hall comes by and asks: “Is it any good?”</p>
+<p>“It is quite fast,” you say. How fast? Compared with what? Does it still find the right events? You do not know. You have a feeling, and a feeling is not an answer.</p>
+<p>In this last chapter you measure. There are four rules, and they are worth more than any trick:</p>
+<ul><li><strong>The same for everybody.</strong> If you compare two databases, use the same computer, the same data and the same questions.</li><li><strong>Fast and right belong together.</strong> A search that finds nothing is very fast. So next to each time, write down how much of the right answer was found.</li><li><strong>Look at the slow ones, too.</strong> One number for all orders hides those that made customers angry.</li><li><strong>Say what you did not measure.</strong> Otherwise somebody will believe that you did.</li></ul>
+<p>The third rule needs an example. Here are 100 orders from a real measurement. Meanwhile, the office asked for a report again and again.</p>
+<figure class="fig" id="times"><span class="fig-label">FIG_034</span><div class="fig-body" data-fig="times"><noscript>This figure needs JavaScript.</noscript></div><figcaption><b>The average hides something</b> Choose how many of the orders you want to look at, starting with the fastest.</figcaption></figure>
+<p>The average is 32.7 ms. But most orders took about 4 ms, and a third of them took more than 80 ms, because they had to wait for the report. Almost none took as long as the average. So we write down two other numbers. <em>Half</em> of the orders are done after 4.1 ms. This is called the median, or p50. And <em>99 of 100</em> are done after 94.8 ms, the p99.</p>
+<h2 id="step-1-a-program-that-measures"><span class="step">Step 1</span>A program that measures</h2>
+<p>The program is a client, like <code>psql</code>. It does not look inside the database, so it can measure any database that speaks this language. It uses the class <code>Client</code> from <code>talk.py</code> in the guide’s folder.</p>
+<p><code>recall</code> is the share of the really nearest points among those that were found, as in chapter 14. It compares distances and not numbers of rows, because two texts may be equally close.</p>
+<div class="excerpt"><header><span><b>bench.py</b> <span class="do">New file</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="bench.py: New file"><code data-code><span class="tk-s">"""Measures a database: ours, or any other that talks like PostgreSQL."""</span>
+<span class="tk-k">import</span> argparse
+<span class="tk-k">import</span> math
+<span class="tk-k">import</span> os
+<span class="tk-k">import</span> platform
+<span class="tk-k">import</span> re
+<span class="tk-k">import</span> sys
+<span class="tk-k">import</span> threading
+<span class="tk-k">import</span> time
+
+sys.path.append(<span class="tk-s">"."</span>)               <span class="tk-c"># talk.py is in the guide's folder</span>
+
+<span class="tk-k">from</span> meaning <span class="tk-k">import</span> embed
+<span class="tk-k">from</span> talk <span class="tk-k">import</span> Client, ServerError
+
+MOODS = [<span class="tk-s">"something calm"</span>, <span class="tk-s">"something loud"</span>, <span class="tk-s">"a sad story"</span>,
+         <span class="tk-s">"a cheerful evening"</span>, <span class="tk-s">"nothing for children"</span>]
+KINDS = [<span class="tk-s">"piano"</span>, <span class="tk-s">"a big choir"</span>, <span class="tk-s">"a silent film"</span>, <span class="tk-s">"poems"</span>, <span class="tk-s">"dancing"</span>]
+TIMES = [<span class="tk-s">"on a Sunday"</span>, <span class="tk-s">"after work"</span>, <span class="tk-s">"with friends"</span>, <span class="tk-s">"in winter"</span>]
+
+
+<span class="tk-k">def</span> percentile(times, share):
+    <span class="tk-s">"""The time that this share of all queries did not exceed."""</span>
+    <span class="tk-k">return</span> sorted(times)[max(math.ceil(share * len(times)), 1) - 1]
+
+
+<span class="tk-k">def</span> recall(found, goal, points):
+    <span class="tk-s">"""Which share of the really nearest did the search find?"""</span>
+    best = sorted(math.dist(goal, point) <span class="tk-k">for</span> point <span class="tk-k">in</span> points)
+    limit = best[len(found) - 1] + 1e-6
+    <span class="tk-k">return</span> sum(math.dist(goal, points[n]) &lt;= limit
+               <span class="tk-k">for</span> n <span class="tk-k">in</span> found) / len(found)
+
+
+<span class="tk-k">def</span> make_points(count):
+    <span class="tk-s">"""Texts from the events of the shop, and their vectors."""</span>
+    <span class="tk-k">with</span> open(<span class="tk-s">"shop/events.sql"</span>, encoding=<span class="tk-s">"utf-8"</span>) <span class="tk-k">as</span> file:
+        events = re.findall(<span class="tk-s">r"^\(\d+, '(.*?)', .*'(.*)'\)[,;]$"</span>,
+                            file.read().replace(<span class="tk-s">"''"</span>, <span class="tk-s">"\u2019"</span>), re.M)
+    size = len(events)
+    <span class="tk-k">return</span> [embed(<span class="tk-s">f"</span>{events[n % size][0]}<span class="tk-s">. </span><span class="tk-s">"</span>
+                  <span class="tk-s">f"</span>{events[(n + n // size) % size][1]}<span class="tk-s">"</span>)
+            <span class="tk-k">for</span> n <span class="tk-k">in</span> range(count)]
+
+
+<span class="tk-k">def</span> literal(vector):
+    <span class="tk-k">return</span> <span class="tk-s">"'["</span> + <span class="tk-s">","</span>.join(<span class="tk-s">f"</span>{x:<span class="tk-s">.7g</span>}<span class="tk-s">"</span> <span class="tk-k">for</span> x <span class="tk-k">in</span> vector) + <span class="tk-s">"]'"</span>
+
+
+<span class="tk-k">def</span> clock(client, queries):
+    <span class="tk-s">"""Ask each query, and give the answers and the times in ms."""</span>
+    answers, times = [], []
+    <span class="tk-k">for</span> sql <span class="tk-k">in</span> queries:
+        start = time.perf_counter()
+        answers.append(client.rows(sql))
+        times.append((time.perf_counter() - start) * 1000)
+    <span class="tk-k">return</span> answers, times
+
+
+<span class="tk-k">def</span> show(name, times, extra=<span class="tk-s">""</span>):
+    print(<span class="tk-s">f"</span>{name:<span class="tk-s">32</span>}{percentile(times, 0.5):<span class="tk-s">9.2f</span>}<span class="tk-s"> ms</span><span class="tk-s">"</span>
+          <span class="tk-s">f"</span>{percentile(times, 0.99):<span class="tk-s">9.2f</span>}<span class="tk-s"> ms   </span>{extra}<span class="tk-s">"</span>, flush=<span class="tk-k">True</span>)
+</code></pre></div>
+<p>The first test sells tickets. Each <code>INSERT</code> is a transaction of its own. With one customer you see how long an order takes, and with eight you see if the database can do several at once.</p>
+<div class="excerpt"><header><span><b>bench.py</b> <span class="do">Add to the end</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="bench.py: Add to the end"><code data-code><span class="tk-k">def</span> orders(connect, count, clients):
+    <span class="tk-s">"""Everybody sells tickets at the same time. Each one is a commit."""</span>
+    times = []
+
+    <span class="tk-k">def</span> sell(me):
+        client = connect()
+        times.extend(clock(client, [
+            <span class="tk-s">f"</span><span class="tk-s">INSERT INTO sold VALUES (</span>{me * count + n}<span class="tk-s">, 'Ana')</span><span class="tk-s">"</span>
+            <span class="tk-k">for</span> n <span class="tk-k">in</span> range(count)])[1])
+
+    threads = [threading.Thread(target=sell, args=[me])
+               <span class="tk-k">for</span> me <span class="tk-k">in</span> range(clients)]
+    start = time.perf_counter()
+    <span class="tk-k">for</span> thread <span class="tk-k">in</span> threads:
+        thread.start()
+    <span class="tk-k">for</span> thread <span class="tk-k">in</span> threads:
+        thread.join()
+    took = time.perf_counter() - start
+    show(<span class="tk-s">f"</span><span class="tk-s">INSERT, </span>{clients}<span class="tk-s"> at a time</span><span class="tk-s">"</span>, times,
+         <span class="tk-s">f"</span>{len(times) / took:<span class="tk-s">.0f</span>}<span class="tk-s"> per second</span><span class="tk-s">"</span>)
+</code></pre></div>
+<p>The second test searches. It asks 100 questions, such as “a sad story, a silent film, in winter”. First without an index, where recall has to be 1, and then with longer and longer lists. Ten questions come first and do not count, so that the needed pages are in memory.</p>
+<div class="excerpt"><header><span><b>bench.py</b> <span class="do">Add to the end</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="bench.py: Add to the end"><code data-code><span class="tk-k">def</span> search(client, points, limit, rounds):
+    goals = [embed(<span class="tk-s">f"</span>{mood}<span class="tk-s">, </span>{kind}<span class="tk-s">, </span>{when}<span class="tk-s">"</span>)
+             <span class="tk-k">for</span> mood <span class="tk-k">in</span> MOODS <span class="tk-k">for</span> kind <span class="tk-k">in</span> KINDS <span class="tk-k">for</span> when <span class="tk-k">in</span> TIMES]
+    queries = [<span class="tk-s">f"</span><span class="tk-s">SELECT id FROM bench ORDER BY meaning &lt;=&gt; </span>{literal(goal)}<span class="tk-s"> </span><span class="tk-s">"</span>
+               <span class="tk-s">f"</span><span class="tk-s">LIMIT </span>{limit}<span class="tk-s">"</span> <span class="tk-k">for</span> goal <span class="tk-k">in</span> goals]
+
+    <span class="tk-k">def</span> measure(name, rounds, every=1):
+        clock(client, queries[:10])        <span class="tk-c"># warm up</span>
+        times = []
+        <span class="tk-k">for</span> _ <span class="tk-k">in</span> range(rounds):
+            answers, some = clock(client, queries[::every])
+            times += some
+        good = [recall([int(n) <span class="tk-k">for</span> n, <span class="tk-k">in</span> rows], goal, points)
+                <span class="tk-k">for</span> rows, goal <span class="tk-k">in</span> zip(answers, goals[::every])]
+        show(name, times, <span class="tk-s">f"</span><span class="tk-s">recall </span>{sum(good) / len(good):<span class="tk-s">.3f</span>}<span class="tk-s">"</span>)
+
+    measure(<span class="tk-s">"search, no index"</span>, 1, every=5)
+    start = time.perf_counter()
+    client.ask(<span class="tk-s">"CREATE INDEX ON bench USING hnsw (meaning vector_cosine_ops)"</span>)
+    print(<span class="tk-s">f"</span><span class="tk-s">building the index took </span>{time.perf_counter() - start:<span class="tk-s">.1f</span>}<span class="tk-s"> s</span><span class="tk-s">"</span>)
+    client.ask(<span class="tk-s">"ANALYZE bench"</span>)
+    <span class="tk-k">for</span> width <span class="tk-k">in</span> (10, 20, 40, 80, 160):
+        client.ask(<span class="tk-s">f"</span><span class="tk-s">SET hnsw.ef_search = </span>{width}<span class="tk-s">"</span>)
+        measure(<span class="tk-s">f"</span><span class="tk-s">search, ef_search = </span>{width}<span class="tk-s">"</span>, rounds)
+</code></pre></div>
+<p>Now the rest: the tables, the data and the options. The 10,000 texts are made from the 200 events of the shop, each time the name of one and the description of another.</p>
+<div class="excerpt"><header><span><b>bench.py</b> <span class="do">Add to the end</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="bench.py: Add to the end"><code data-code><span class="tk-k">def</span> make_tables(client):
+    <span class="tk-k">for</span> table <span class="tk-k">in</span> (<span class="tk-s">"bench"</span>, <span class="tk-s">"sold"</span>):
+        <span class="tk-k">try</span>:
+            client.ask(<span class="tk-s">f"</span><span class="tk-s">DROP TABLE </span>{table}<span class="tk-s">"</span>)
+        <span class="tk-k">except</span> ServerError:
+            <span class="tk-k">pass</span>                   <span class="tk-c"># there was none</span>
+    client.ask(<span class="tk-s">"CREATE TABLE sold (id integer PRIMARY KEY, buyer text)"</span>)
+    client.ask(<span class="tk-s">"CREATE TABLE bench (id integer PRIMARY KEY, "</span>
+               <span class="tk-s">"meaning vector(64))"</span>)
+
+
+<span class="tk-k">def</span> fill(client, points):
+    <span class="tk-k">for</span> start <span class="tk-k">in</span> range(0, len(points), 500):
+        client.ask(<span class="tk-s">"INSERT INTO bench VALUES "</span> + <span class="tk-s">", "</span>.join(
+            <span class="tk-s">f"</span><span class="tk-s">(</span>{n}<span class="tk-s">, </span>{literal(points[n])}<span class="tk-s">)</span><span class="tk-s">"</span>
+            <span class="tk-k">for</span> n <span class="tk-k">in</span> range(start, min(start + 500, len(points)))))
+    client.ask(<span class="tk-s">"ANALYZE bench"</span>)
+
+
+<span class="tk-k">def</span> main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument(<span class="tk-s">"--port"</span>, type=int, default=5433)
+    parser.add_argument(<span class="tk-s">"--user"</span>, default=<span class="tk-s">"nightowl"</span>)
+    parser.add_argument(<span class="tk-s">"--database"</span>)
+    parser.add_argument(<span class="tk-s">"--rows"</span>, type=int, default=10_000)
+    parser.add_argument(<span class="tk-s">"--rounds"</span>, type=int, default=3)
+    options = parser.parse_args()
+
+    <span class="tk-k">def</span> connect():
+        <span class="tk-k">return</span> Client(options.port, options.user, options.database,
+                      password=os.environ.get(<span class="tk-s">"PGPASSWORD"</span>))
+
+    client = connect()
+    print(<span class="tk-s">f"</span><span class="tk-s">server version </span>{client.settings[<span class="tk-s">'server_version'</span>]}<span class="tk-s">, </span><span class="tk-s">"</span>
+          <span class="tk-s">f"</span>{options.rows}<span class="tk-s"> rows, </span>{platform.system()}<span class="tk-s">, </span><span class="tk-s">"</span>
+          <span class="tk-s">f"</span>{os.cpu_count()}<span class="tk-s"> processors</span><span class="tk-s">"</span>)
+    print(<span class="tk-s">f"</span>{<span class="tk-s">''</span>:<span class="tk-s">32</span>}{<span class="tk-s">'half'</span>:<span class="tk-s">&gt;12</span>}{<span class="tk-s">'99 of 100'</span>:<span class="tk-s">&gt;12</span>}<span class="tk-s">"</span>)
+    make_tables(client)
+    <span class="tk-k">for</span> clients <span class="tk-k">in</span> (1, 8):
+        client.ask(<span class="tk-s">"DELETE FROM sold"</span>)
+        orders(connect, 200, clients)
+    _, times = clock(client, [<span class="tk-s">f"</span><span class="tk-s">SELECT * FROM sold WHERE id = </span>{n * 7 % 1600}<span class="tk-s">"</span>
+                              <span class="tk-k">for</span> n <span class="tk-k">in</span> range(500)])
+    show(<span class="tk-s">"SELECT by primary key"</span>, times)
+    points = make_points(options.rows)
+    fill(client, points)
+    search(client, points, 10, options.rounds)
+
+
+<span class="tk-k">if</span> __name__ == <span class="tk-s">"__main__"</span>:
+    main()
+</code></pre></div>
+<h2 id="step-2-the-first-result"><span class="step">Step 2</span>The first result</h2>
+<p>Start your server with a fresh folder, so that nothing else is going on: <code>python workspace/main.py --dir bench-data</code>. Then, in a second terminal:</p>
+<div class="excerpt is-plain"><pre tabindex="0" role="region" aria-label="Terminal"><code data-code>python workspace/bench.py --rows 500
+</code></pre></div>
+<p>This is the beginning of what it printed on my laptop:</p>
+<div class="excerpt is-plain"><pre tabindex="0" role="region" aria-label="Terminal"><code data-code>server version 14.0, 500 rows, Windows, 12 processors
+                                        half   99 of 100
+INSERT, 1 at a time                  1.83 ms     3.01 ms   515 per second
+INSERT, 8 at a time                 15.16 ms    19.33 ms   525 per second
+SELECT by primary key                0.74 ms     1.42 ms
+</code></pre></div>
+<p>Your numbers will be different, because your computer is. Look at how they relate to each other. Eight customers together get no more tickets per second than one alone. Each of them just waits eight times as long.</p>
+<h2 id="step-3-where-does-the-time-go"><span class="step">Step 3</span>Where does the time go?</h2>
+<p>It is tempting to start repairing now. First find out where the time is spent. Python has a tool for this, called <code>cProfile</code>. This try-out sells 200 tickets without a server and shows the three functions that took the most time by themselves:</p>
+<div class="excerpt"><header><span><b>try.py</b> <span class="do">Try it</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="try.py: Try it"><code data-code><span class="tk-k">import</span> cProfile
+<span class="tk-k">import</span> pstats
+<span class="tk-k">import</span> tempfile
+
+<span class="tk-k">from</span> database <span class="tk-k">import</span> Database
+
+<span class="tk-k">with</span> tempfile.TemporaryDirectory(ignore_cleanup_errors=<span class="tk-k">True</span>) <span class="tk-k">as</span> folder:
+    database = Database(folder, 1024)
+    session = database.session()
+    list(session.run(<span class="tk-s">"CREATE TABLE sold (id integer, buyer text)"</span>))
+    <span class="tk-k">with</span> cProfile.Profile() <span class="tk-k">as</span> profile:
+        <span class="tk-k">for</span> n <span class="tk-k">in</span> range(200):
+            list(session.run(<span class="tk-s">f"</span><span class="tk-s">INSERT INTO sold VALUES (</span>{n}<span class="tk-s">, 'Ana')</span><span class="tk-s">"</span>))
+    pstats.Stats(profile).sort_stats(<span class="tk-s">"tottime"</span>).print_stats(3)
+    database.close()
+</code></pre></div>
+<p>The first line belongs to <code>fsync</code>, by far. It is the call from chapter 10 that waits until the disk really has the log. On my laptop, it takes about one millisecond. There is no way around it, because an order that is confirmed has to survive a power cut.</p>
+<p>But look at who else is waiting. The one who waits for the disk keeps the lock of the whole database. During this millisecond, seven others could prepare their orders, and nobody lets them.</p>
+<figure class="fig" id="together"><span class="fig-label">FIG_035</span><div class="fig-body" data-fig="together"><noscript>This figure needs JavaScript.</noscript></div><figcaption><b>One trip for many</b> Let several customers buy at the same moment, one by one or together. The figure uses round numbers: 0.8 ms of work, and 1 or 8 ms for the disk.</figcaption></figure>
+<p>An <code>fsync</code> writes <em>everything</em> that is in the log so far. So if five orders are in the log, one trip to the disk is enough for all five. This is called <em>group commit</em>.</p>
+<h2 id="step-4-one-trip-for-everybody"><span class="step">Step 4</span>One trip for everybody</h2>
+<p>Whoever wants to commit writes the record into the log, as before. Then there are two cases. If nobody is on the way to the disk, you go yourself, and let go of the lock while you wait. If somebody is on the way, you sleep until they are back. They may have left before your record was in the log. Then the next trip is yours, or that of somebody who waits with you.</p>
+<div class="excerpt"><header><span><b>log.py</b> <span class="do">Add to the class Log</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="log.py: Add to the class Log"><span class="ctx">class Log:
+    ...
+</span><code data-code>    <span class="tk-k">def</span> flush_for_all(self, lock):
+        <span class="tk-s">"""Like flush, but others may work while we wait for the disk."""</span>
+        file, end = self.file, self.end
+        file.flush()
+        self.busy = <span class="tk-k">True</span>
+        lock.release()
+        <span class="tk-k">try</span>:
+            os.fsync(file.fileno())
+        <span class="tk-k">except</span> OSError:
+            traceback.print_exc()
+            os._exit(1)
+        <span class="tk-k">finally</span>:
+            lock.acquire()
+            self.busy = <span class="tk-k">False</span>
+        <span class="tk-k">if</span> file <span class="tk-k">is</span> <span class="tk-k">not</span> self.file:      <span class="tk-c"># meanwhile, a new log has begun</span>
+            file.close()
+        self.flushed = max(self.flushed, end)
+</code></pre></div>
+<p>The order of the lines is important. <code>end</code> is noted <em>before</em> the trip. What others write into the log meanwhile may or may not reach the disk, so it is not promised to anybody.</p>
+<p>While somebody is on the way, a checkpoint can start a new log. Then the old file has to stay open a little longer. Windows does not delete open files, so in this case the old file is deleted the next time.</p>
+<div class="excerpt"><header><span><b>log.py</b> <span class="do">Add to the function Log.__init__</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="log.py: Add to the function Log.__init__"><span class="ctx">class Log:
+    def __init__(self, folder):
+        ...
+</span><code data-code>        self.busy = <span class="tk-k">False</span>          <span class="tk-c"># somebody waits for the disk</span>
+</code></pre></div>
+<div class="excerpt"><header><span><b>log.py</b> <span class="do">Replace Log.restart</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="log.py: Replace Log.restart"><code data-code>    <span class="tk-k">def</span> restart(self):
+        <span class="tk-s">"""Go on in a new file. The old one is not needed any more."""</span>
+        <span class="tk-k">if</span> self.file <span class="tk-k">and</span> <span class="tk-k">not</span> self.busy:
+            self.file.close()
+        self.start = self.end
+        self.file = open(self.path(), <span class="tk-s">"wb"</span>)
+        force(self.file)
+        force_folder(self.folder)
+        <span class="tk-k">for</span> name <span class="tk-k">in</span> os.listdir(self.folder):
+            path = os.path.join(self.folder, name)
+            <span class="tk-k">if</span> name.endswith(<span class="tk-s">".log"</span>) <span class="tk-k">and</span> path != self.path():
+                <span class="tk-k">try</span>:
+                    os.remove(path)
+                <span class="tk-k">except</span> PermissionError:
+                    <span class="tk-k">pass</span>           <span class="tk-c"># still in use, so next time</span>
+</code></pre></div>
+<p>Now the commit. When does a transaction begin to count for others? Only after the trip. Until then it stays in <code>running</code>, so nobody sees its changes, and whoever wants to change the same row waits. Otherwise somebody could read an order that is gone after a power cut.</p>
+<div class="excerpt"><header><span><b>transactions.py</b> <span class="do">Replace Transactions.commit</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="transactions.py: Replace Transactions.commit"><code data-code>    <span class="tk-k">def</span> commit(self, transaction):
+        <span class="tk-k">try</span>:
+            <span class="tk-k">if</span> transaction.number:
+                self.check_reads(transaction)
+                n, at = divmod(transaction.number, ROOM)
+                <span class="tk-k">with</span> self.file.change(n) <span class="tk-k">as</span> page:
+                    page.data[START + at] = 1
+                self.recent.append((transaction.number, transaction.writes))
+            self.file.pool.write_record()
+            <span class="tk-k">if</span> transaction.changes:
+                self.wait_for_disk()   <span class="tk-c"># rule 2: only now is it a promise</span>
+        <span class="tk-k">finally</span>:
+            self.end(transaction)
+
+    <span class="tk-k">def</span> wait_for_disk(self):
+        <span class="tk-s">"""One of us goes to the disk, for all who are waiting."""</span>
+        log = self.file.pool.log
+        goal = log.end
+        <span class="tk-k">while</span> log.flushed &lt; goal:
+            <span class="tk-k">if</span> log.busy:
+                self.ended.wait()
+            <span class="tk-k">else</span>:
+                log.flush_for_all(self.lock)
+                self.ended.notify_all()
+</code></pre></div>
+<div class="excerpt"><header><span><b>transactions.py</b> <span class="do">Add to the function Transactions.__init__</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="transactions.py: Add to the function Transactions.__init__"><span class="ctx">class Transactions:
+    def __init__(self, pool, lock):
+        ...
+</span><code data-code>        self.lock = lock
+</code></pre></div>
+<p>A <code>SELECT</code> has nothing to keep, so it need not wait for the disk at all. That is what <code>changes</code> is for:</p>
+<div class="excerpt"><header><span><b>transactions.py</b> <span class="do">Add to the function Transaction.__init__</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="transactions.py: Add to the function Transaction.__init__"><span class="ctx">class Transaction:
+    def __init__(self, manager):
+        ...
+</span><code data-code>        self.changes = <span class="tk-k">False</span>       <span class="tk-c"># nothing yet that has to be kept</span>
+</code></pre></div>
+<p>One place needs care. At the level serializable, <code>recent</code> remembers who has committed lately and what they changed. <code>forget</code> throws out what nobody will ask for. But a transaction that is on its way to the disk is a special case. Somebody can still begin now and not see its changes. So it has to stay on the list until it has arrived:</p>
+<div class="excerpt"><header><span><b>transactions.py</b> <span class="do">Replace Transactions.forget</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="transactions.py: Replace Transactions.forget"><code data-code>    <span class="tk-k">def</span> forget(self):
+        <span class="tk-s">"""Keep only what some serializable transaction may ask for."""</span>
+        watching = [t.snapshot <span class="tk-k">for</span> t <span class="tk-k">in</span> self.active
+                    <span class="tk-k">if</span> t.level == <span class="tk-s">"serializable"</span>]
+        self.recent = [(number, writes) <span class="tk-k">for</span> number, writes <span class="tk-k">in</span> self.recent
+                       <span class="tk-k">if</span> number <span class="tk-k">in</span> self.running <span class="tk-k">or</span>
+                       <span class="tk-k">not</span> all(s.sees(number) <span class="tk-k">for</span> s <span class="tk-k">in</span> watching)]
+</code></pre></div>
+<p>The last change is one condition in <code>execute</code>:</p>
+<div class="excerpt"><header><span><b>database.py</b> <span class="do">Replace Database.execute</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="database.py: Replace Database.execute"><code data-code>    <span class="tk-k">def</span> execute(self, statement):
+        kind = type(statement).__name__.lower()
+        run = getattr(self, <span class="tk-s">"run_"</span> + kind)
+        ending = kind <span class="tk-k">in</span> (<span class="tk-s">"commit"</span>, <span class="tk-s">"rollback"</span>)
+        <span class="tk-k">if</span> self.transaction <span class="tk-k">and</span> self.transaction.failed <span class="tk-k">and</span> <span class="tk-k">not</span> ending:
+            <span class="tk-k">raise</span> DatabaseError(<span class="tk-s">"25P02"</span>, <span class="tk-s">"current transaction is aborted, "</span>
+                                <span class="tk-s">"commands ignored until end of transaction "</span>
+                                <span class="tk-s">"block"</span>)
+        <span class="tk-k">if</span> ending <span class="tk-k">or</span> kind == <span class="tk-s">"begin"</span>:
+            <span class="tk-k">return</span> run(statement)
+        self.allow(statement)
+        <span class="tk-k">if</span> kind <span class="tk-k">in</span> ALONE:
+            self.stand_alone(ALONE[kind])
+        <span class="tk-k">if</span> <span class="tk-k">not</span> self.transaction:
+            self.transaction = Transaction(self.transactions)
+        self.transaction.look()
+        self.transaction.allows = self.allows
+        <span class="tk-k">if</span> kind != <span class="tk-s">"select"</span>:
+            self.transaction.changes = <span class="tk-k">True</span>
+        limit = self.settings[<span class="tk-s">"statement_timeout"</span>]
+        self.transaction.deadline = limit <span class="tk-k">and</span> time.monotonic() + limit / 1000
+        <span class="tk-k">return</span> run(statement)
+</code></pre></div>
+<h2 id="step-5-measure-again"><span class="step">Step 5</span>Measure again</h2>
+<p>Without a second measurement, you only believe that it is faster. Delete the folder <code>bench-data</code>, start the server again, and run the same program:</p>
+<div class="excerpt is-plain"><pre tabindex="0" role="region" aria-label="Terminal"><code data-code>INSERT, 1 at a time                  1.83 ms     2.78 ms   498 per second
+INSERT, 8 at a time                  6.52 ms    11.16 ms   1190 per second
+SELECT by primary key                0.78 ms     1.31 ms
+</code></pre></div>
+<p>For one customer nothing has changed, and that is what we expected. Eight customers now buy 1190 tickets per second instead of 525. In a separate run I also counted the trips: 452 for 1600 orders. With 32 customers, there were 561 trips for 6400 orders. I ran each version twice. The tickets per second in the second round differed from these by less than three percent.</p>
+<p>What limits it now? The lock again, this time because of the work itself. Only one statement at a time can run, and the usual Python would not use more than one processor for it anyway.</p>
+<h2 id="step-6-next-to-postgresql"><span class="step">Step 6</span>Next to PostgreSQL</h2>
+<p>The same program can ask a real PostgreSQL with the extension pgvector. If you have both, create a database for it, run <code>CREATE EXTENSION vector</code> in it, and start the program with other options:</p>
+<div class="excerpt is-plain"><pre tabindex="0" role="region" aria-label="Terminal"><code data-code>python workspace/bench.py --port 5432 --user postgres --database bench
+</code></pre></div>
+<p>You do not need this to finish the guide. Here are my results for 10,000 rows, both on the same laptop, one after the other:</p>
+<div class="table"><table><thead><tr><th scope="col"><span class=visually-hidden>Number</span></th><th scope="col">Yours</th><th scope="col">PostgreSQL 16</th></tr></thead><tbody><tr><td>Orders, one customer</td><td>524 per second</td><td>1469 per second</td></tr><tr><td>Orders, eight customers</td><td>1171 per second</td><td>4914 per second</td></tr><tr><td>One row by its key, half</td><td>0.74 ms</td><td>0.17 ms</td></tr><tr><td>Search without an index, half</td><td>168 ms</td><td>4.0 ms</td></tr><tr><td>Building the graph</td><td>15.4 s</td><td>3.8 s</td></tr></tbody></table></div>
+<figure class="fig" id="tradeoff"><span class="fig-label">FIG_036</span><div class="fig-body" data-fig="tradeoff"><noscript>This figure needs JavaScript.</noscript></div><figcaption><b>Fast or right</b> Choose the length of the list, and compare time and recall.</figcaption></figure>
+<p>PostgreSQL is faster in every single test. That is no surprise. It is written in C, and people have been improving it for decades. The more a query calculates, the greater the difference: without an index, 10,000 distances take 42 times as long in yours.</p>
+<p>But look at the search with the index. Yours needs about 6 ms for a recall of 0.93. Without the index it needs 168 ms. The right idea has made your database 28 times as fast, in the same slow language. And a customer does not notice 6 ms.</p>
+<p>This is how it was measured, so that you can judge it:</p>
+<ul><li><strong>Computer:</strong> a laptop with an Intel Core i5-13420H, 16 GB of memory and an SSD, Windows 11, Python 3.14.</li><li><strong>PostgreSQL:</strong> version 16.15 with pgvector 0.8.6, all settings as they come. Its graph has up to 16 links per node, and yours has 12.</li><li><strong>Data:</strong> 10,000 vectors with 64 numbers each, made from only 200 events. Everything fits into memory.</li><li><strong>Search:</strong> the ten nearest rows for 100 questions, each asked three times by one client.</li></ul>
+<p>And this was not measured: more than 10,000 rows, data that does not fit into memory, many searches at the same time, the search by words, Linux and macOS, and a real power cut. For the power cut there is only the simulated disk in the tests.</p>
+<h2 id="see-it-work">See it work</h2>
+<p>The last check goes the whole way once more. It starts with an empty folder, loads the events of the shop, and builds both indexes. Then five customers buy tickets as fast as they can, and in the middle of it the server is killed. After the restart, every confirmed order has to be there, and the search by words and meaning has to give the same answer as before.</p>
+<div class="excerpt is-plain"><pre tabindex="0" role="region" aria-label="Terminal"><code data-code>python check.py 17
+</code></pre></div>
+<p>If you like, do it by hand, too. Start the server, let <code>bench.py</code> sell tickets, and close the terminal of the server while it is busy. Start it again and count the rows in <code>sold</code>.</p>
+<h2 id="common-traps">Common traps</h2>
+<div class="trap"><p><strong>Repairing before measuring.</strong> In Step 3, you might have guessed that the parser is slow, or the B+tree. Making the parser twice as fast would have saved about 0.06 ms of 1.8. Ask the profile first.</p></div>
+<div class="trap"><p><strong>Measuring once.</strong> Another program, the first run or a cleaning round in the background can change a number a lot. My first measurement said 10 ms for an order, because the server was cleaning up after a big load at that moment. Repeat it, and find out why if the results differ.</p></div>
+<div class="trap"><p><strong>Comparing speed without recall.</strong> “Our vector search takes 1 ms” means nothing by itself. With a list of 10, both databases are at their fastest, and both miss more than a fifth of the right answers.</p></div>
+<div class="trap"><p><strong>Testing with friendly questions.</strong> If you search for texts that are in the table word for word, almost every index looks perfect. Use questions that people would ask.</p></div>
+<h2 id="how-postgresql-does-it">How PostgreSQL does it</h2>
+<ul><li><strong>Group commit</strong> works in the same way: one process writes the log, and all who have a record in it benefit. With the setting <code>commit_delay</code>, PostgreSQL can even wait a moment for others to join.</li><li><strong>Many at once.</strong> PostgreSQL has no single lock around everything. It locks single pages for a very short time, and each client has its own process. That is why a report does not hold up the orders there, as it does in yours.</li><li><strong>Not every order needs a trip.</strong> With <code>synchronous_commit = off</code>, PostgreSQL answers before the disk is done. This is faster, and a crash may cost the last moments. Yours has no such setting, because this shop would not use it.</li><li><strong>Its own tools.</strong> <code>pgbench</code> measures orders per second, and <code>pg_stat_statements</code> counts which queries take the most time in daily use.</li></ul>
+<h2 id="say-it-out-loud">Say it out loud</h2>
+<div class="qa"><div class="row"><span class="lab">IN:</span><span class="q">A vendor tells you that their vector database answers in two milliseconds. What do you ask?</span></div><div class="row"><span class="lab">OUT:</span><div class="a">First, at which recall, because an approximate index can always be faster by finding less. Then what was measured: how many vectors with how many dimensions, how many clients at once, and with filters or without. I would ask for the p99 and not only the average, and if the data fitted into memory. In the end I would run it myself with our own data and our own queries, against an exact search as the truth.</div></div></div>
+<h2 id="test-yourself">Test yourself</h2>
+<details><summary>Ten orders take 1 ms each, and one takes 90 ms. What are the average and the median?</summary>
+<p>The average is 100 divided by 11, so about 9.1 ms. The median is 1 ms. Neither of them shows that one customer waited for 90 ms. For that, you need the slowest ones.</p>
+</details>
+<details><summary>Why does group commit not help a single customer?</summary>
+<p>This customer waits for each answer before the next order. So there is never a second order in the log that could ride along.</p>
+</details>
+<details><summary>Somebody reads an order while its commit is on the way to the disk. What should they see?</summary>
+<p>The state before the order. If they saw it already and the power failed, they would know something that never happened.</p>
+</details>
+<h2 id="what-you-have-built">What you have built</h2>
+<p>You began with an empty file. Now you have a database with which <code>psql</code> can talk. It keeps its rows in pages and more data than fits into memory. It understands SQL and looks for the cheapest way to an answer. It survives a crash, keeps customers apart and cleans up behind them. It finds events by meaning, by words and by both, and it only shows people what they may see. All of it is about 5,000 lines of Python that you can read, change and explain.</p>
+<p>It is a database to learn from, not one for a real shop. The page <a href="limits.html">What it cannot do</a> lists what is missing. When you use PostgreSQL the next time, you will recognize a lot of it: in the output of <code>EXPLAIN</code>, in the settings, and in the error messages.</p>
+<div class="done"><p>Does <code>python check.py 17</code> say that all passed? Then this chapter is done. Your progress stays in this browser.</p><button class="btn" type="button" data-finish="17_prove" hidden>Mark as done</button></div>
+</div>
+</article>
+<nav class="pager measure" aria-label="Before and next"><a href="guard.html"><small>&larr; Before</small>Only what this user may see</a><a href="reference.html"><small>Next &rarr;</small>All the SQL it knows</a></nav>
+<footer class="footer">
+<span>An independent guide, not connected to the PostgreSQL project. For learning, not for real data.</span>
+<span><a href="https://github.com/JeyaVardhan-L/Make-your-own-Database/blob/main/LICENSE">MIT license</a> · <a href="https://github.com/JeyaVardhan-L/Make-your-own-Database/issues">Report a mistake</a></span>
+</footer>
+</main>
+<script src="assets/site.js" defer></script>
+<script src="assets/figures.js" defer></script>
+</body>
+</html>

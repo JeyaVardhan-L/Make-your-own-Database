@@ -1,0 +1,10 @@
+server version 14.0, 500 rows, Windows, 12 processors
+                                        half   99 of 100
+INSERT, 1 at a time                  1.83 ms     3.01 ms   515 per second
+INSERT, 8 at a time                 15.16 ms    19.33 ms   525 per second
+SELECT by primary key                0.74 ms     1.42 ms
+
+Second round
+INSERT, 1 at a time                  1.89 ms     3.15 ms   508 per second
+INSERT, 8 at a time                 15.46 ms    20.06 ms   514 per second
+SELECT by primary key                0.74 ms     1.40 ms

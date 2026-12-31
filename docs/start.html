@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Before you begin · Build a database</title>
+<meta name="description" content="Seven words, one download, and a first check that fails on purpose.">
+<link rel="canonical" href="https://jeyavardhan-l.github.io/Make-your-own-Database/start.html">
+<meta property="og:title" content="Before you begin · Build a database">
+<meta property="og:description" content="Seven words, one download, and a first check that fails on purpose.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://jeyavardhan-l.github.io/Make-your-own-Database/start.html">
+<link rel="icon" href="assets/icon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&amp;family=Source+Serif+4:ital,opsz,wght@0,8..60,400;0,8..60,500;0,8..60,600;1,8..60,400&amp;display=swap">
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to the text</a>
+<header class="topbar">
+<a class="brand" href="index.html">Build a database <span>/ field guide</span></a>
+<nav class="nav" aria-label="Main"><a href="index.html">Guide</a><a href="start.html" aria-current="page">Start</a><a href="https://github.com/JeyaVardhan-L/Make-your-own-Database">GitHub</a></nav>
+</header>
+<main class="page" id="main">
+<div class="backbar"><a class="backlink" href="index.html#contents">&larr; Contents</a></div>
+<div class="divider">Before you begin</div>
+<article>
+<header class="chapter-head"><h1>Before you begin</h1><p class="lede">Seven words, one download, and a first check that fails on purpose.</p></header>
+<div class="prose">
+<details class="jump"><summary>On this page</summary><ol><li><a href="#seven-words-that-make-the-rest-easy">Seven words that make the rest easy</a></li><li><a href="#what-you-need">What you need</a></li><li><a href="#get-the-course">Get the course</a></li><li><a href="#run-the-first-check">Run the first check</a></li><li><a href="#how-a-chapter-works">How a chapter works</a></li><li><a href="#what-the-labels-on-the-code-mean">What the labels on the code mean</a></li><li><a href="#when-you-are-stuck">When you are stuck</a></li><li><a href="#another-language">Another language</a></li></ol></details>
+<p>You do not need to know anything about databases or networks. You should have written small Python programs before, and know what a function, a dictionary and a class are.</p>
+<h2 id="seven-words-that-make-the-rest-easy">Seven words that make the rest easy</h2>
+<p><strong>Database.</strong> A program that looks after data for other programs. They ask it questions and tell it what to change, and it takes care that nothing gets lost or mixed up.</p>
+<p><strong>Table, row, column.</strong> A database keeps data in tables, like a spreadsheet does. A row is one thing, such as one order. A column is one fact about every row, such as the price.</p>
+<p><strong>Query.</strong> A question to a database, written as text.</p>
+<p><strong>SQL.</strong> The language of those questions. <code>SELECT name FROM concerts</code> asks for the names of all concerts.</p>
+<p><strong>Server and client.</strong> The server waits for questions and answers them. The client asks. In this guide you write the server.</p>
+<p><strong>Byte.</strong> A number from 0 to 255. Everything in a file or on a network is a row of bytes. Letters are too: <code>A</code> is 65.</p>
+<p><strong>PostgreSQL.</strong> A database that is free, more than thirty years old and used all over the world. Yours will be much smaller. It speaks the same language, so PostgreSQL’s own client can talk to it.</p>
+<h2 id="what-you-need">What you need</h2>
+<ul><li>Python 3.12 or newer</li><li>Git, to download the course</li><li>Any text editor</li></ul>
+<p>The database uses nothing except what comes with Python. Check your version:</p>
+<div class="excerpt is-plain"><pre tabindex="0" role="region" aria-label="Terminal"><code data-code>python --version
+</code></pre></div>
+<p>On macOS and Linux the command may be <code>python3</code>. In that case use <code>python3</code> wherever this guide says <code>python</code>.</p>
+<p>It is nice to have <code>psql</code> too, PostgreSQL’s client. You can do without it, because the course has a small client of its own.</p>
+<div class="table"><table><thead><tr><th scope="col">System</th><th scope="col">How to get <code>psql</code></th></tr></thead><tbody><tr><td>Windows</td><td>The installer on postgresql.org. You can untick everything except the command line tools</td></tr><tr><td>macOS</td><td><code>brew install libpq</code>, then follow the note it prints about your path</td></tr><tr><td>Ubuntu, Debian</td><td><code>sudo apt install postgresql-client</code></td></tr></tbody></table></div>
+<h2 id="get-the-course">Get the course</h2>
+<div class="excerpt is-plain"><pre tabindex="0" role="region" aria-label="Terminal"><code data-code>git clone https://github.com/JeyaVardhan-L/Make-your-own-Database.git
+cd Make-your-own-Database
+</code></pre></div>
+<div class="table"><table><thead><tr><th scope="col">Folder or file</th><th scope="col">What it is for</th></tr></thead><tbody><tr><td><code>workspace/</code></td><td>Your database. This is where you write</td></tr><tr><td><code>check.py</code></td><td>Tests your database and says what is wrong</td></tr><tr><td><code>talk.py</code></td><td>A small client, for when you do not have <code>psql</code></td></tr><tr><td><code>checkpoint.py</code></td><td>Writes out the code of any chapter, to compare with yours</td></tr><tr><td><code>shop/</code></td><td>The events of Nightowl and a list of words with their meaning, from chapter 13 on</td></tr><tr><td><code>finished/</code></td><td>The whole database, as it is after the last chapter</td></tr></tbody></table></div>
+<h2 id="run-the-first-check">Run the first check</h2>
+<div class="excerpt is-plain"><pre tabindex="0" role="region" aria-label="Terminal"><code data-code>python check.py 1
+</code></pre></div>
+<p>It fails, because there is no database yet:</p>
+<div class="excerpt is-plain"><pre tabindex="0" role="region" aria-label="Terminal"><code data-code>Nothing is listening on port 64421. The server printed:
+TODO: listen on 127.0.0.1:64421
+</code></pre></div>
+<p>That is your starting point. At the end of chapter 1 the same command says <code>All passed.</code></p>
+<h2 id="how-a-chapter-works">How a chapter works</h2>
+<p>Each chapter begins with something that goes wrong at Nightowl, a small ticket shop. Then come the idea, the figures and the steps.</p>
+<ol><li>Read until the first step, and play with the figures. They show things that are hard to say in words.</li><li>Work through the steps in order. Every code block says where it goes.</li><li>Try your database by hand under “See it work”.</li><li>Run the check. Fix the first failure, then run it again.</li><li>Answer the question under “Say it out loud” before you read the answer.</li></ol>
+<p>If you want more of a challenge, read only the text of a step, write the code yourself, and compare afterwards. The check does not care how you did it.</p>
+<h2 id="what-the-labels-on-the-code-mean">What the labels on the code mean</h2>
+<div class="table"><table><thead><tr><th scope="col">Label</th><th scope="col">What to do</th></tr></thead><tbody><tr><td>New file</td><td>Create this file in <code>workspace/</code></td></tr><tr><td>Replace the whole file</td><td>Delete what is in the file and put this there</td></tr><tr><td>Add to the imports</td><td>Put these lines near the other imports at the top</td></tr><tr><td>Add to the end</td><td>Put this at the end of the file</td></tr><tr><td>Add to the class</td><td>Put these methods at the end of that class</td></tr><tr><td>Add to the function</td><td>Put these lines at the end of that function, with the same indentation</td></tr><tr><td>Replace</td><td>This takes the place of the function with the same name</td></tr><tr><td>Try it</td><td>An experiment. Save it as <code>try.py</code> in <code>workspace/</code> and run it. It is not part of the database</td></tr></tbody></table></div>
+<p>Gray lines above the code show where it belongs. Do not copy them. The Copy button leaves them out.</p>
+<h2 id="when-you-are-stuck">When you are stuck</h2>
+<p>Write out the finished code of a chapter and compare it with yours:</p>
+<div class="excerpt is-plain"><pre tabindex="0" role="region" aria-label="Terminal"><code data-code>python checkpoint.py 1
+</code></pre></div>
+<p>This creates <code>checkpoints/01</code> and never touches your own files. The page <a href="trouble.html">When something goes wrong</a> explains the most common messages, and <a href="glossary.html">Words</a> the terms.</p>
+<h2 id="another-language">Another language</h2>
+<p>The checker talks to your database over the network, so it does not matter what it is written in. Tell it how to start your program:</p>
+<div class="excerpt is-plain"><pre tabindex="0" role="region" aria-label="Terminal"><code data-code>python check.py 1 --server "node workspace/main.js"
+</code></pre></div>
+<p>Your program has to accept <code>--port</code> and <code>--dir</code>, and later the other options, with the same names. The explanations apply to any language. Only the code is Python.</p>
+
+</div>
+</article>
+<nav class="pager measure" aria-label="Before and next"><a href="index.html"><small>&larr; Back</small>Contents</a><a href="wire.html"><small>Next &rarr;</small>Talk to psql</a></nav>
+<footer class="footer">
+<span>An independent guide, not connected to the PostgreSQL project. For learning, not for real data.</span>
+<span><a href="https://github.com/JeyaVardhan-L/Make-your-own-Database/blob/main/LICENSE">MIT license</a> · <a href="https://github.com/JeyaVardhan-L/Make-your-own-Database/issues">Report a mistake</a></span>
+</footer>
+</main>
+<script src="assets/site.js" defer></script>
+<script src="assets/figures.js" defer></script>
+</body>
+</html>

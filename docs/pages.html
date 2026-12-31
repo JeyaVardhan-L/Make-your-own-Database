@@ -1,0 +1,349 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>2. Rows in pages · Build a database</title>
+<meta name="description" content="Cut the file into blocks of equal size, so that one change touches one small part of the disk.">
+<link rel="canonical" href="https://jeyavardhan-l.github.io/Make-your-own-Database/pages.html">
+<meta property="og:title" content="2. Rows in pages · Build a database">
+<meta property="og:description" content="Cut the file into blocks of equal size, so that one change touches one small part of the disk.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://jeyavardhan-l.github.io/Make-your-own-Database/pages.html">
+<link rel="icon" href="assets/icon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&amp;family=Source+Serif+4:ital,opsz,wght@0,8..60,400;0,8..60,500;0,8..60,600;1,8..60,400&amp;display=swap">
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to the text</a>
+<header class="topbar">
+<a class="brand" href="index.html">Build a database <span>/ field guide</span></a>
+<nav class="nav" aria-label="Main"><a href="index.html">Guide</a><a href="start.html">Start</a><a href="https://github.com/JeyaVardhan-L/Make-your-own-Database">GitHub</a></nav>
+</header>
+<main class="page" id="main">
+<div class="backbar"><a class="backlink" href="index.html#contents">&larr; Contents</a></div>
+<div class="divider">02 &middot; Rows in pages</div>
+<article>
+<header class="chapter-head"><span class="num">CHAPTER 02</span><h1>Rows in pages</h1><p class="lede">Cut the file into blocks of equal size, so that one change touches one small part of the disk.</p></header>
+<div class="prose">
+<details class="jump"><summary>On this page</summary><ol><li><a href="#blocks-of-the-same-size">Blocks of the same size</a></li><li><a href="#step-1-a-page">Step 1: a page</a></li><li><a href="#step-2-put-a-record-in-take-one-out">Step 2: put a record in, take one out</a></li><li><a href="#step-3-a-file-of-pages">Step 3: a file of pages</a></li><li><a href="#step-4-a-heap">Step 4: a heap</a></li><li><a href="#step-5-a-row-as-bytes">Step 5: a row as bytes</a></li><li><a href="#see-it-work">See it work</a></li><li><a href="#common-traps">Common traps</a></li><li><a href="#how-postgresql-does-it">How PostgreSQL does it</a></li><li><a href="#say-it-out-loud">Say it out loud</a></li><li><a href="#test-yourself">Test yourself</a></li></ol></details>
+<p>Nightowl’s orders are in one long text file. Yesterday a buyer asked for a different seat. To change that one line, the script read the whole file and wrote the whole file again. With a few hundred orders nobody notices. With a few million it takes minutes, and every order is at risk while it happens.</p>
+<p>The trouble is that lines have different lengths. If a new line is longer than the old one, everything after it has to move.</p>
+<h2 id="blocks-of-the-same-size">Blocks of the same size</h2>
+<p>Databases cut their files into <em>pages</em>. A page is a block of 8192 bytes, or 8 KB. Page 0 starts at byte 0, page 1 at byte 8192, page 2 at byte 16384. To find any page you multiply. To change a row, you read one page, change it in memory and write that page back. Nothing else moves.</p>
+<p>Rows inside a page still have different lengths. So a page needs a clever inner order:</p>
+<figure class="fig" id="page"><span class="fig-label">FIG_005</span><div class="fig-body" data-fig="page"><noscript>This figure needs JavaScript.</noscript></div><figcaption><b>A page fills up</b> Add rows of different lengths and watch the two ends grow towards each other. Then delete one from the middle.</figcaption></figure>
+<p>Records are packed from the end of the page towards the front. At the front there is a list of <em>slots</em>. Each slot says where one record starts and how long it is. The free space is in the middle, and the page is full when the two ends meet.</p>
+<p>Why this detour through slots? Because a record can now move inside its page without anybody noticing. Its slot number stays the same. The pair <em>(page number, slot number)</em> is the row’s address, and in later chapters many things will remember such addresses. This guide calls it a <em>place</em>. PostgreSQL calls it a <code>ctid</code>.</p>
+<p>This layout is called a <em>slotted page</em>, and nearly every database uses some form of it.</p>
+<h2 id="step-1-a-page"><span class="step">Step 1</span>A page</h2>
+<p>A page starts with a short header of 20 bytes. Two of its numbers do the work: <code>low</code> is where the slots end, and <code>high</code> is where the records begin.</p>
+<div class="excerpt"><header><span><b>pages.py</b> <span class="do">New file</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="pages.py: New file"><code data-code><span class="tk-s">"""Pages: blocks of 8 KB that hold records of any length."""</span>
+<span class="tk-k">import</span> os
+<span class="tk-k">import</span> struct
+<span class="tk-k">from</span> contextlib <span class="tk-k">import</span> contextmanager
+
+SIZE = 8192
+START = 20                         <span class="tk-c"># the header ends here</span>
+SLOT = struct.Struct(<span class="tk-s">"!HH"</span>)        <span class="tk-c"># where a record starts, and its length</span>
+BIGGEST = SIZE - START - SLOT.size
+
+
+<span class="tk-k">def</span> field(code, at):
+    <span class="tk-s">"""A number at a fixed place in the page, used like an attribute."""</span>
+    shape = struct.Struct(<span class="tk-s">"!"</span> + code)
+
+    <span class="tk-k">def</span> read(page):
+        <span class="tk-k">return</span> shape.unpack_from(page.data, at)[0]
+
+    <span class="tk-k">def</span> write(page, value):
+        shape.pack_into(page.data, at, value)
+
+    <span class="tk-k">return</span> property(read, write)
+
+
+<span class="tk-k">class</span> Page:
+    version = field(<span class="tk-s">"Q"</span>, 0)        <span class="tk-c"># used from chapter 10 on</span>
+    low = field(<span class="tk-s">"H"</span>, 8)            <span class="tk-c"># the slots end here</span>
+    high = field(<span class="tk-s">"H"</span>, 10)          <span class="tk-c"># the records begin here</span>
+    next = field(<span class="tk-s">"I"</span>, 12)          <span class="tk-c"># used from chapter 6 on</span>
+    kind = field(<span class="tk-s">"H"</span>, 16)          <span class="tk-c"># used from chapter 6 on</span>
+    holes = field(<span class="tk-s">"H"</span>, 18)         <span class="tk-c"># how many slots are empty</span>
+
+    <span class="tk-k">def</span> __init__(self, data=<span class="tk-k">None</span>):
+        self.data = bytearray(data <span class="tk-k">or</span> SIZE)
+        <span class="tk-k">if</span> self.high == 0:         <span class="tk-c"># a fresh page is all zeros</span>
+            self.low, self.high = START, SIZE
+
+    <span class="tk-k">def</span> __len__(self):
+        <span class="tk-s">"""The number of slots."""</span>
+        <span class="tk-k">return</span> (self.low - START) // SLOT.size
+
+    <span class="tk-k">def</span> slot(self, i):
+        <span class="tk-k">return</span> SLOT.unpack_from(self.data, START + i * SLOT.size)
+
+    <span class="tk-k">def</span> set_slot(self, i, place, size):
+        SLOT.pack_into(self.data, START + i * SLOT.size, place, size)
+
+    <span class="tk-k">def</span> read(self, i):
+        <span class="tk-s">"""The record in slot i, or None if there is none."""</span>
+        <span class="tk-k">if</span> <span class="tk-k">not</span> 0 &lt;= i &lt; len(self):
+            <span class="tk-k">return</span> <span class="tk-k">None</span>
+        place, size = self.slot(i)
+        <span class="tk-k">return</span> bytes(self.data[place:place + size]) <span class="tk-k">if</span> place <span class="tk-k">else</span> <span class="tk-k">None</span>
+
+    <span class="tk-k">def</span> records(self):
+        <span class="tk-s">"""What is in each slot, all at once."""</span>
+        slots = struct.unpack_from(<span class="tk-s">f"</span><span class="tk-s">!</span>{2 * len(self)}<span class="tk-s">H</span><span class="tk-s">"</span>, self.data, START)
+        data = bytes(self.data)
+        <span class="tk-k">return</span> [data[place:place + size] <span class="tk-k">if</span> place <span class="tk-k">else</span> <span class="tk-k">None</span>
+                <span class="tk-k">for</span> place, size <span class="tk-k">in</span> zip(slots[::2], slots[1::2])]
+</code></pre></div>
+<p><code>field</code> saves a lot of typing. After <code>low = field("H", 8)</code>, reading <code>page.low</code> takes two bytes from position 8 and turns them into a number. Setting it writes those bytes. <code>H</code> is a number of 2 bytes, <code>I</code> has 4 and <code>Q</code> has 8.</p>
+<p>The header has room for things you do not need yet. If the layout changed in chapter 10, you would have to go back and change everything that depends on it.</p>
+<h2 id="step-2-put-a-record-in-take-one-out"><span class="step">Step 2</span>Put a record in, take one out</h2>
+<div class="excerpt"><header><span><b>pages.py</b> <span class="do">Add to the class Page</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="pages.py: Add to the class Page"><span class="ctx">class Page:
+    ...
+</span><code data-code>    <span class="tk-k">def</span> room(self):
+        <span class="tk-s">"""How long the next record may be."""</span>
+        <span class="tk-k">return</span> max(self.high - self.low - SLOT.size, 0)
+
+    <span class="tk-k">def</span> insert(self, record):
+        <span class="tk-s">"""Store a record. Gives its slot, or None if the page is full."""</span>
+        <span class="tk-k">if</span> len(record) &gt; self.room():
+            self.compact()
+            <span class="tk-k">if</span> len(record) &gt; self.room():
+                <span class="tk-k">return</span> <span class="tk-k">None</span>
+        <span class="tk-k">if</span> self.holes:             <span class="tk-c"># use an empty slot again</span>
+            i = next(i <span class="tk-k">for</span> i <span class="tk-k">in</span> range(len(self)) <span class="tk-k">if</span> <span class="tk-k">not</span> self.slot(i)[0])
+            self.holes -= 1
+        <span class="tk-k">else</span>:
+            i = len(self)
+            self.low += SLOT.size
+        self.high -= len(record)
+        self.data[self.high:self.high + len(record)] = record
+        self.set_slot(i, self.high, len(record))
+        <span class="tk-k">return</span> i
+
+    <span class="tk-k">def</span> delete(self, i):
+        <span class="tk-s">"""Empty a slot. The bytes stay until the next compact."""</span>
+        self.set_slot(i, 0, 0)
+        self.holes += 1
+
+    <span class="tk-k">def</span> compact(self):
+        <span class="tk-s">"""Push the records together, so that the gaps join the middle."""</span>
+        records = self.records()
+        self.high = SIZE
+        <span class="tk-k">for</span> i, record <span class="tk-k">in</span> enumerate(records):
+            <span class="tk-k">if</span> record <span class="tk-k">is</span> <span class="tk-k">not</span> <span class="tk-k">None</span>:
+                self.high -= len(record)
+                self.data[self.high:self.high + len(record)] = record
+                self.set_slot(i, self.high, len(record))
+</code></pre></div>
+<p><code>delete</code> is cheap, because it only empties the slot. That leaves a gap where the record was. When a new record does not fit any more, <code>compact</code> closes all the gaps at once. The records move, and their slot numbers do not.</p>
+<div class="trap"><p><strong>Trap.</strong> Never close the gap in the slot list itself. If slot 3 disappeared and slot 4 became slot 3, every address that points to slot 4 would now lead to the wrong row.</p></div>
+<h2 id="step-3-a-file-of-pages"><span class="step">Step 3</span>A file of pages</h2>
+<div class="excerpt"><header><span><b>pages.py</b> <span class="do">Add to the end</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="pages.py: Add to the end"><code data-code><span class="tk-k">class</span> PageFile:
+    <span class="tk-s">"""A file made of pages. Page n starts at byte n * SIZE."""</span>
+
+    <span class="tk-k">def</span> __init__(self, path):
+        <span class="tk-k">if</span> <span class="tk-k">not</span> os.path.exists(path):
+            open(path, <span class="tk-s">"xb"</span>).close()
+        self.disk = open(path, <span class="tk-s">"r+b"</span>, buffering=0)
+        self.count = os.path.getsize(path) // SIZE
+
+    <span class="tk-k">def</span> load(self, n):
+        self.disk.seek(n * SIZE)
+        <span class="tk-k">return</span> Page(self.disk.read(SIZE).ljust(SIZE, <span class="tk-s">b"\0"</span>))
+
+    <span class="tk-k">def</span> save(self, n, page):
+        self.disk.seek(n * SIZE)
+        self.disk.write(page.data)
+
+    <span class="tk-k">def</span> read(self, n):
+        <span class="tk-s">"""A page to look at. Do not change it."""</span>
+        <span class="tk-k">return</span> self.load(n)
+
+    @contextmanager
+    <span class="tk-k">def</span> change(self, n):
+        <span class="tk-s">"""with file.change(3) as page: ... and it is saved afterwards."""</span>
+        page = self.load(n)
+        <span class="tk-k">yield</span> page
+        self.save(n, page)
+
+    <span class="tk-k">def</span> add(self):
+        <span class="tk-s">"""A new page at the end. Gives its number."""</span>
+        self.save(self.count, Page())
+        self.count += 1
+        <span class="tk-k">return</span> self.count - 1
+
+    <span class="tk-k">def</span> close(self):
+        self.disk.close()
+</code></pre></div>
+<p><code>read</code> and <code>change</code> look like more than you need. They mark the difference between looking at a page and changing it. In the next chapter, a class with the same three methods <code>read</code>, <code>change</code> and <code>add</code> will keep pages in memory. In chapter 10, <code>change</code> will also write a diary. The code that uses them stays as it is.</p>
+<h2 id="step-4-a-heap"><span class="step">Step 4</span>A heap</h2>
+<p>A table needs to store rows without caring where. A file used like that is called a <em>heap</em>, because rows lie in it in no particular order.</p>
+<div class="excerpt"><header><span><b>heap.py</b> <span class="do">New file</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="heap.py: New file"><code data-code><span class="tk-s">"""A heap: records in a file, in no particular order."""</span>
+<span class="tk-k">from</span> errors <span class="tk-k">import</span> DatabaseError
+<span class="tk-k">from</span> pages <span class="tk-k">import</span> BIGGEST
+
+
+<span class="tk-k">class</span> Heap:
+    <span class="tk-k">def</span> __init__(self, file):
+        self.file = file
+
+    <span class="tk-k">def</span> insert(self, record):
+        <span class="tk-s">"""Store a record. Gives its place: a page and a slot."""</span>
+        <span class="tk-k">if</span> len(record) &gt; BIGGEST:
+            <span class="tk-k">raise</span> DatabaseError(<span class="tk-s">"54000"</span>, <span class="tk-s">"this row does not fit into a page"</span>)
+        <span class="tk-k">if</span> self.file.count:
+            last = self.file.count - 1
+            <span class="tk-k">with</span> self.file.change(last) <span class="tk-k">as</span> page:
+                slot = page.insert(record)
+            <span class="tk-k">if</span> slot <span class="tk-k">is</span> <span class="tk-k">not</span> <span class="tk-k">None</span>:
+                <span class="tk-k">return</span> last, slot
+        new = self.file.add()
+        <span class="tk-k">with</span> self.file.change(new) <span class="tk-k">as</span> page:
+            <span class="tk-k">return</span> new, page.insert(record)
+
+    <span class="tk-k">def</span> read(self, place):
+        page, slot = place
+        <span class="tk-k">return</span> self.file.read(page).read(slot)
+
+    <span class="tk-k">def</span> delete(self, place):
+        page, slot = place
+        <span class="tk-k">with</span> self.file.change(page) <span class="tk-k">as</span> page:
+            page.delete(slot)
+
+    <span class="tk-k">def</span> scan(self):
+        <span class="tk-s">"""Every record with its place, page after page."""</span>
+        <span class="tk-k">for</span> n <span class="tk-k">in</span> range(self.file.count):
+            records = self.file.read(n).records()
+            <span class="tk-k">for</span> slot, record <span class="tk-k">in</span> enumerate(records):
+                <span class="tk-k">if</span> record <span class="tk-k">is</span> <span class="tk-k">not</span> <span class="tk-k">None</span>:
+                    <span class="tk-k">yield</span> (n, slot), record
+</code></pre></div>
+<p>New rows go into the last page. If there is no room, the file grows by one page. Space that is freed in older pages stays unused for now. Chapter 12 takes care of that.</p>
+<h2 id="step-5-a-row-as-bytes"><span class="step">Step 5</span>A row as bytes</h2>
+<p>A heap stores bytes, and a row has values: a number, a text, a date. How do you turn one into the other so that you can get it back?</p>
+<figure class="fig" id="row"><span class="fig-label">FIG_006</span><div class="fig-body" data-fig="row"><noscript>This figure needs JavaScript.</noscript></div><figcaption><b>One row, byte by byte</b> Change the values and see which bytes they become. Switch a value to NULL and watch where it goes.</figcaption></figure>
+<p>The table knows the type of every column, so the bytes need no labels. A row starts with 8 bytes in which every column has one bit, and the bit says whether its value is missing. Then come the numbers, which always take the same space. A text can have any length, so only its length stands here, as a number. The texts themselves follow at the end, one after the other.</p>
+<div class="excerpt"><header><span><b>values.py</b> <span class="do">Add to the end</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="values.py: Add to the end"><code data-code>BIGINT = Type(<span class="tk-s">"bigint"</span>, 20, 8)
+DOUBLE = Type(<span class="tk-s">"double precision"</span>, 701, 8)
+BOOLEAN = Type(<span class="tk-s">"boolean"</span>, 16, 1)
+DATE = Type(<span class="tk-s">"date"</span>, 1082, 4)
+TEXT = Type(<span class="tk-s">"text"</span>, 25, -1)
+
+CODES = {<span class="tk-s">"integer"</span>: <span class="tk-s">"i"</span>, <span class="tk-s">"bigint"</span>: <span class="tk-s">"q"</span>, <span class="tk-s">"double precision"</span>: <span class="tk-s">"d"</span>,
+         <span class="tk-s">"boolean"</span>: <span class="tk-s">"?"</span>, <span class="tk-s">"date"</span>: <span class="tk-s">"i"</span>}      <span class="tk-c"># anything else: a length</span>
+
+
+<span class="tk-k">class</span> Layout:
+    <span class="tk-s">"""How the rows of one table become bytes, and rows again."""</span>
+
+    <span class="tk-k">def</span> __init__(self, types):
+        codes = [CODES.get(type_.name, <span class="tk-s">"I"</span>) <span class="tk-k">for</span> type_ <span class="tk-k">in</span> types]
+        self.fixed = struct.Struct(<span class="tk-s">"!Q"</span> + <span class="tk-s">""</span>.join(codes))
+        self.long = [i <span class="tk-k">for</span> i, type_ <span class="tk-k">in</span> enumerate(types) <span class="tk-k">if</span> type_.size &lt; 0]
+        self.dates = [i <span class="tk-k">for</span> i, type_ <span class="tk-k">in</span> enumerate(types) <span class="tk-k">if</span> type_ == DATE]
+
+    <span class="tk-k">def</span> encode(self, row):
+        missing, values, texts = 0, list(row), []
+        <span class="tk-k">for</span> i <span class="tk-k">in</span> self.dates:
+            <span class="tk-k">if</span> row[i] <span class="tk-k">is</span> <span class="tk-k">not</span> <span class="tk-k">None</span>:
+                values[i] = row[i].toordinal()     <span class="tk-c"># days since the year 1</span>
+        <span class="tk-k">for</span> i <span class="tk-k">in</span> self.long:
+            <span class="tk-k">if</span> row[i] <span class="tk-k">is</span> <span class="tk-k">not</span> <span class="tk-k">None</span>:
+                texts.append(row[i].encode())
+                values[i] = len(texts[-1])
+        <span class="tk-k">for</span> i, value <span class="tk-k">in</span> enumerate(row):
+            <span class="tk-k">if</span> value <span class="tk-k">is</span> <span class="tk-k">None</span>:
+                missing |= 1 &lt;&lt; i
+                values[i] = 0
+        <span class="tk-k">return</span> self.fixed.pack(missing, *values) + <span class="tk-s">b""</span>.join(texts)
+
+    <span class="tk-k">def</span> decode(self, data):
+        missing, *row = self.fixed.unpack_from(data)
+        at = self.fixed.size
+        <span class="tk-k">for</span> i <span class="tk-k">in</span> self.long:
+            end = at + row[i]
+            row[i], at = data[at:end].decode(), end
+        <span class="tk-k">for</span> i <span class="tk-k">in</span> self.dates:
+            row[i] = date.fromordinal(row[i] <span class="tk-k">or</span> 1)
+        <span class="tk-k">if</span> missing:
+            <span class="tk-k">for</span> i <span class="tk-k">in</span> range(len(row)):
+                <span class="tk-k">if</span> missing &gt;&gt; i &amp; 1:
+                    row[i] = <span class="tk-k">None</span>
+        <span class="tk-k">return</span> tuple(row)
+</code></pre></div>
+<div class="excerpt"><header><span><b>values.py</b> <span class="do">Add to the imports</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="values.py: Add to the imports"><code data-code><span class="tk-k">import</span> struct
+<span class="tk-k">from</span> datetime <span class="tk-k">import</span> date
+</code></pre></div>
+<p><code>missing |= 1 &lt;&lt; i</code> sets bit number <code>i</code>, and <code>missing &gt;&gt; i &amp; 1</code> reads it back. With 64 bits, a table can have at most 64 columns.</p>
+<p>A <code>Struct</code> reads all the numbers of a row in one go. This function will run for every row that your database ever looks at, so it is one of the few places where speed is worth some thought.</p>
+<h2 id="see-it-work">See it work</h2>
+<p><code>psql</code> cannot reach any of this yet, because your server does not know what a table is. That comes in chapter 4. So try the parts by hand. Save this as <code>try.py</code> in <code>workspace</code> and run it with <code>python try.py</code>:</p>
+<div class="excerpt"><header><span><b>try.py</b> <span class="do">Try it</span></span><button class="copy" type="button" hidden>Copy</button></header><pre tabindex="0" role="region" aria-label="try.py: Try it"><code data-code><span class="tk-k">import</span> os
+<span class="tk-k">from</span> datetime <span class="tk-k">import</span> date
+
+<span class="tk-k">from</span> heap <span class="tk-k">import</span> Heap
+<span class="tk-k">from</span> pages <span class="tk-k">import</span> PageFile
+<span class="tk-k">from</span> values <span class="tk-k">import</span> DATE, INTEGER, TEXT, Layout
+
+<span class="tk-k">if</span> os.path.exists(<span class="tk-s">"try.db"</span>):
+    os.remove(<span class="tk-s">"try.db"</span>)
+layout = Layout([INTEGER, TEXT, DATE])
+file = PageFile(<span class="tk-s">"try.db"</span>)
+heap = Heap(file)
+places = [heap.insert(layout.encode((n, <span class="tk-s">"row "</span> * (n % 9), <span class="tk-k">None</span>)))
+          <span class="tk-k">for</span> n <span class="tk-k">in</span> range(1000)]
+heap.delete(places[500])
+order = heap.insert(layout.encode((1, <span class="tk-s">"Ana"</span>, date(2027, 5, 14))))
+file.close()
+
+heap = Heap(PageFile(<span class="tk-s">"try.db"</span>))    <span class="tk-c"># open it again, from the disk</span>
+<span class="tk-k">assert</span> layout.decode(heap.read(order)) == (1, <span class="tk-s">"Ana"</span>, date(2027, 5, 14))
+<span class="tk-k">assert</span> heap.read(places[500]) <span class="tk-k">is</span> <span class="tk-k">None</span>
+<span class="tk-k">assert</span> layout.decode(heap.read(places[501]))[0] == 501
+<span class="tk-k">assert</span> len(list(heap.scan())) == 1000
+</code></pre></div>
+<p>It prints nothing if all is well. The file <code>try.db</code> is a whole number of pages long. Look at its size: it can be divided by 8192.</p>
+<p>Now the checker. In this chapter and the next it loads your files directly, so the names of the classes and functions have to match.</p>
+<div class="excerpt is-plain"><pre tabindex="0" role="region" aria-label="Terminal"><code data-code>python check.py 2
+</code></pre></div>
+<h2 id="common-traps">Common traps</h2>
+<div class="trap"><p><strong>A record without a slot of its own.</strong> If you remember a row by its byte position, the first <code>compact</code> breaks every address. Always go through the slot.</p></div>
+<div class="trap"><p><strong>Counting characters.</strong> <code>len("Zoë")</code> is 3, and its UTF-8 form has 4 bytes. Write the length after you have turned the text into bytes.</p></div>
+<div class="trap"><p><strong>Forgetting the slot in the sum.</strong> A new record needs its own length and 4 more bytes for the slot. <code>room</code> takes care of that. A page that is only a few bytes short is the case that finds this mistake.</p></div>
+<h2 id="how-postgresql-does-it">How PostgreSQL does it</h2>
+<ul><li><strong>The same page.</strong> PostgreSQL uses 8 KB pages with slots in front and rows at the back too. It calls the slots <em>line pointers</em>.</li><li><strong>More about each row.</strong> Every row has a header of at least 23 bytes in PostgreSQL. You will add a smaller one in chapter 9.</li><li><strong>Missing values.</strong> In PostgreSQL a missing value takes no space besides its bit. Yours still has an empty number field, which makes reading faster and simpler.</li><li><strong>Padding.</strong> PostgreSQL lines numbers up at positions that can be divided by 4 or 8, because processors like that. It costs a few empty bytes here and there. You pack everything tightly.</li><li><strong>Long values.</strong> A row must fit into a page in your database. PostgreSQL moves long values into a second table and compresses them. It calls this TOAST.</li><li><strong>Finding room.</strong> PostgreSQL keeps a small map of the free space in every page. You only look at the last page, until chapter 12.</li></ul>
+<h2 id="say-it-out-loud">Say it out loud</h2>
+<div class="qa"><div class="row"><span class="lab">IN:</span><span class="q">Why does a database page have a slot list, when each row could simply be found by its byte position?</span></div><div class="row"><span class="lab">OUT:</span><div class="a">Indexes and other parts remember the addresses of rows. If an address were a byte position, moving a row inside its page would break all of them. With slots, the address is the page and the slot number. The page can push its rows together whenever it needs space, and it only has to update the slots.</div></div></div>
+<h2 id="test-yourself">Test yourself</h2>
+<details><summary>At which byte of the file does page 5 start?</summary>
+<p>At byte 40960, which is 5 times 8192. Pages are counted from 0.</p>
+</details>
+<details><summary>You delete a row. Does the file get smaller?</summary>
+<p>No. The slot is empty, and the space can be used again by another row in the same page. The file keeps its size.</p>
+</details>
+<details><summary>A price is NULL. Why not simply store 0?</summary>
+<p>Because 0 is a price too. The number field does contain a 0, but the bit at the start of the row says that it means nothing.</p>
+</details>
+<details><summary>What happens to the slot numbers when a page is compacted?</summary>
+<p>Nothing. The records move and the slots are told where they are now. That is the reason for having slots.</p>
+</details>
+<div class="done"><p>Does <code>python check.py 2</code> say that all passed? Then this chapter is done. Your progress stays in this browser.</p><button class="btn" type="button" data-finish="02_pages" hidden>Mark as done</button></div>
+</div>
+</article>
+<nav class="pager measure" aria-label="Before and next"><a href="wire.html"><small>&larr; Before</small>Talk to psql</a><a href="pool.html"><small>Next &rarr;</small>More data than memory</a></nav>
+<footer class="footer">
+<span>An independent guide, not connected to the PostgreSQL project. For learning, not for real data.</span>
+<span><a href="https://github.com/JeyaVardhan-L/Make-your-own-Database/blob/main/LICENSE">MIT license</a> · <a href="https://github.com/JeyaVardhan-L/Make-your-own-Database/issues">Report a mistake</a></span>
+</footer>
+</main>
+<script src="assets/site.js" defer></script>
+<script src="assets/figures.js" defer></script>
+</body>
+</html>
